@@ -183,18 +183,23 @@ function Reports() {
   const filteredRecords = useMemo(() => records.filter((record) => {
     const text = [record.admin, record.branch, record.revenue, record.sales, record.status].join(' ').toLowerCase()
     const matchesQuery = !deferredQuery.trim() || text.includes(deferredQuery.trim().toLowerCase())
-    const date = record.date ? new Date(record.date) : null
-    const matchesStart = !startDate || !date || date >= new Date(`${startDate}T00:00:00`)
-    const matchesEnd = !endDate || !date || date <= new Date(`${endDate}T23:59:59`)
+    const rawDate = String(record.date || '').trim()
+    const normalizedYmd = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : (() => {
+      const parsed = rawDate ? new Date(rawDate) : null
+      if (!parsed || Number.isNaN(parsed.getTime())) return ''
+      return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
+    })()
+    const matchesStart = !startDate || !normalizedYmd || normalizedYmd >= startDate
+    const matchesEnd = !endDate || !normalizedYmd || normalizedYmd <= endDate
     const matchesStatus = filter === 'All' || String(record.status || '').toLowerCase() === filter.toLowerCase()
-    const matchesAdmin = !adminFilter ||
-      String(record.adminId || '').toLowerCase() === adminFilter.toLowerCase() ||
-      String(record.admin || '').toLowerCase() === adminFilter.toLowerCase() ||
-      String(record.admin || '').toLowerCase().includes(adminFilter.toLowerCase())
-    const matchesBranch = !branchFilter ||
-      String(record.pharmacyId || '').toLowerCase() === branchFilter.toLowerCase() ||
-      String(record.branch || '').toLowerCase() === branchFilter.toLowerCase() ||
-      String(record.branch || '').toLowerCase().includes(branchFilter.toLowerCase())
+    const adminQuery = adminFilter.trim().toLowerCase()
+    const matchesAdmin = !adminQuery ||
+      String(record.adminId || '').toLowerCase() === adminQuery ||
+      String(record.admin || '').toLowerCase() === adminQuery
+    const branchQuery = branchFilter.trim().toLowerCase()
+    const matchesBranch = !branchQuery ||
+      String(record.pharmacyId || '').toLowerCase() === branchQuery ||
+      String(record.branch || '').toLowerCase() === branchQuery
     return matchesQuery && matchesStart && matchesEnd && matchesStatus && matchesAdmin && matchesBranch
   }), [endDate, filter, deferredQuery, records, startDate, adminFilter, branchFilter])
 

@@ -509,11 +509,7 @@ export default function NotificationCenter({ role }) {
     const serverId = inquiry.serverId || (String(inquiry.id).startsWith('srv-inq-') ? inquiry.id.replace('srv-inq-', '') : null)
     try {
       if (serverId) {
-        try {
-          await approveSuperAdminSubscriptionRequest(serverId)
-        } catch (serverErr) {
-          console.warn('Server approve API:', serverErr.message)
-        }
+        await approveSuperAdminSubscriptionRequest(serverId)
       }
       const local = getLocalInquiries()
       const updated = local.map((inq) => {
@@ -539,11 +535,7 @@ export default function NotificationCenter({ role }) {
     const serverId = inquiry.serverId || (String(inquiry.id).startsWith('srv-inq-') ? inquiry.id.replace('srv-inq-', '') : null)
     try {
       if (serverId) {
-        try {
-          await rejectSuperAdminSubscriptionRequest(serverId)
-        } catch (serverErr) {
-          console.warn('Server reject API:', serverErr.message)
-        }
+        await rejectSuperAdminSubscriptionRequest(serverId)
       }
       const local = getLocalInquiries()
       const updated = local.map((inq) => {

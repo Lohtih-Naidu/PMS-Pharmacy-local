@@ -37,8 +37,11 @@ function isNumeric(input, text) {
   return hasAny(text, numberWords)
 }
 
+const nonPersonNameWords = ['pharmacy name', 'hospital name', 'organization', 'medicine name', 'brand name', 'generic name', 'branch name', 'plan name', 'supplier name', 'company name', 'role name', 'merchant name', 'bank name', 'configuration name']
+
 function isPersonName(text) {
-  return personNameWords.some((word) => text.includes(word)) || /^name\b/.test(text)
+  if (nonPersonNameWords.some((word) => text.includes(word))) return false
+  return personNameWords.some((word) => text.includes(word))
 }
 
 function shouldCapitalize(input, text) {

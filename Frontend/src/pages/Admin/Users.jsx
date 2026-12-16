@@ -518,10 +518,12 @@ function Users({ initialAdd = false }) {
     if (!validateForm()) return
     setSaving(true)
     const phoneVal = (form.phone || '').trim()
-    if (!editing && !form.branchId) {
+    let effectiveBranchId = form.branchId
+    if (!editing && !effectiveBranchId) {
       const fallback = branchOptions.length ? branchIdOf(branchOptions[0]) : storedBranchId()
       if (fallback) {
-        form.branchId = String(fallback)
+        effectiveBranchId = String(fallback)
+        setForm((current) => ({ ...current, branchId: effectiveBranchId }))
       } else {
         setFormErrors((current) => ({ ...current, branchId: 'Please create or choose a branch before creating a pharmacist.' }))
         showToast('Please create or choose a branch before creating a pharmacist.', 'error')
@@ -529,8 +531,8 @@ function Users({ initialAdd = false }) {
         return
       }
     }
-    const selectedBranch = branchOptions.find((b) => String(branchIdOf(b)) === String(form.branchId)) || (branchOptions.length ? branchOptions[0] : null)
-    let numericBranchId = Number(form.branchId)
+    const selectedBranch = branchOptions.find((b) => String(branchIdOf(b)) === String(effectiveBranchId)) || (branchOptions.length ? branchOptions[0] : null)
+    let numericBranchId = Number(effectiveBranchId)
     if (!Number.isSafeInteger(numericBranchId) || numericBranchId <= 0) {
       const candidate = selectedBranch?.BranchId || selectedBranch?.branchId || selectedBranch?.id
       if (Number.isSafeInteger(Number(candidate)) && Number(candidate) > 0) {
@@ -1129,7 +1131,6 @@ function Users({ initialAdd = false }) {
                       viewing?.PharmacyName ||
                       readStoredJson('pharmacyAdminAssignment')?.pharmacyName ||
                       readStoredJson('pharmacyAdminUser')?.pharmacyName ||
-                      mainBranch?.pharmacyName ||
                       '-'}
                   </span>
                 </div>

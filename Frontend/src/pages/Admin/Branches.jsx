@@ -346,7 +346,7 @@ export default function AdminBranches() {
       if (requestId !== branchRequestRef.current) return
       setBranches([])
       console.log('Branch list API failed:', requestError.message)
-      if (!mainBranch && !localList.length) setError(requestError.message || 'Unable to load sub branches.')
+      if (!mainBranch) setError(requestError.message || 'Unable to load sub branches.')
     } finally {
       if (requestId === branchRequestRef.current) setLoading(false)
     }
@@ -616,7 +616,7 @@ if (!search.trim()) return displayBranches
 
   const rows = useMemo(() => filteredBranches.map((branch, index) => {
     const id = idOf(branch) || index
-    const actions = <RowActions key={`actions-${id}`} itemName={nameOf(branch)} isActive={isActive(branch)} onView={() => openView(branch)} onEdit={() => openEdit(branch)} onDelete={() => deleteBranch(branch)} />
+    const actions = <RowActions key={`actions-${id}`} itemName={nameOf(branch)} isActive={isActive(branch)} onView={() => openView(branch)} onEdit={() => openEdit(branch)} onStatus={() => toggleStatus(branch)} onDelete={() => deleteBranch(branch)} />
     return [
       <span className="branches-serial" key="serial">{index + 1}</span>,
       <BranchNameCell key="branch" branch={branch} index={index} pharmacies={pharmacies} />,

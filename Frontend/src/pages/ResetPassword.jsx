@@ -20,16 +20,27 @@ function ResetPassword() {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters long.')
+      showToast('Password must be at least 8 characters long.', 'error')
+      return
+    }
     if (password !== confirmPassword) {
       setError('Passwords must match')
       showToast('Passwords must match', 'error')
       return
     }
-    setError('')
-    setIsSubmitting(true)
     const email = sessionStorage.getItem('passwordResetEmail')
     const role = sessionStorage.getItem('passwordResetRole') || 'pharmacist'
     const resetToken = sessionStorage.getItem('passwordResetToken')
+    if (!email || !resetToken) {
+      setError('Your password reset session has expired. Please request a new OTP.')
+      showToast('Please request a password reset OTP first.', 'error')
+      navigate('/forgot-password')
+      return
+    }
+    setError('')
+    setIsSubmitting(true)
 
     try {
       const resetPassword = resetPasswordByRole[role] || resetForgottenPharmacistPassword

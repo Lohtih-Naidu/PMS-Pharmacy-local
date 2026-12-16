@@ -93,6 +93,7 @@ export default function Bills() {
   // Payment Mode: 'cash' | 'upi' | 'bank'
   const [paymentMode, setPaymentMode] = useState('cash')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
 
   // Cash Form State (POST /api/payments/manual)
   const [cashAmount, setCashAmount] = useState('')
@@ -284,6 +285,7 @@ export default function Bills() {
   // 2. Cash Payment (POST /api/payments/manual)
   async function handleCashPayment(e) {
     e.preventDefault()
+    if (busyRef.current) return
     if (!activeBillId) {
       showToast('Please select or generate a bill first.', 'error')
       return
@@ -294,6 +296,7 @@ export default function Bills() {
       return
     }
 
+    busyRef.current = true
     setBusy(true)
     try {
       const payload = {
@@ -310,6 +313,7 @@ export default function Bills() {
     } catch (err) {
       showToast(err.message || 'Failed to record cash payment.', 'error')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -317,6 +321,7 @@ export default function Bills() {
   // 3. Dynamic UPI QR (POST /api/payments/gateway/create-qr)
   async function handleGenerateQr(e) {
     if (e) e.preventDefault()
+    if (busyRef.current) return
     if (!activeBillId) {
       showToast('Please select or generate a bill first.', 'error')
       return
@@ -328,6 +333,7 @@ export default function Bills() {
     }
 
     stopQrPolling()
+    busyRef.current = true
     setBusy(true)
     try {
       const payload = {
@@ -389,13 +395,15 @@ export default function Bills() {
     } catch (err) {
       showToast(err.message || 'Failed to generate UPI QR code.', 'error')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
   // Simulate QR Payment
   async function handleSimulateQrPayment() {
-    if (!activeBillId) return
+    if (!activeBillId || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       await simulateQrPayment(activeBillId, {
@@ -409,6 +417,7 @@ export default function Bills() {
     } catch (err) {
       showToast(err.message || 'Simulation endpoint not available.', 'error')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -416,6 +425,7 @@ export default function Bills() {
   // 4. Bank Transfer (POST /api/payments/bank-transfers)
   async function handleBankTransferSubmit(e) {
     e.preventDefault()
+    if (busyRef.current) return
     if (!activeBillId) {
       showToast('Please select or generate a bill first.', 'error')
       return
@@ -430,6 +440,7 @@ export default function Bills() {
       return
     }
 
+    busyRef.current = true
     setBusy(true)
     try {
       const payload = {
@@ -452,6 +463,7 @@ export default function Bills() {
     } catch (err) {
       showToast(err.message || 'Failed to submit bank transfer.', 'error')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -502,7 +514,7 @@ export default function Bills() {
       setShowCancelModal(false)
       setTargetCancelBillId(null)
       setCancelReason('')
-      if (activeBillId === targetCancelBillId) fetchBillData(activeBillId)
+      if (String(activeBillId) === String(targetCancelBillId)) fetchBillData(activeBillId)
       loadBillsList()
     } catch (err) {
       showToast(err.message || 'Failed to cancel bill.', 'error')
@@ -533,7 +545,7 @@ export default function Bills() {
       setTargetRefundBill(null)
       setRefundAmountVal('')
       setRefundReasonVal('')
-      if (activeBillId === String(id)) fetchBillData(activeBillId)
+      if (String(activeBillId) === String(id)) fetchBillData(activeBillId)
       loadBillsList()
     } catch (err) {
       showToast(err.message || 'Failed to issue refund.', 'error')

@@ -47,11 +47,23 @@ const initialSettings = {
   paymentApiKey: '',
 }
 
+function sanitizeLocalSettings(raw = {}) {
+  const {
+    smtpPassword: _smtpPassword,
+    smsApiKey: _smsApiKey,
+    smsApiSecret: _smsApiSecret,
+    secretKey: _secretKey,
+    paymentApiKey: _paymentApiKey,
+    ...safe
+  } = raw || {}
+  return safe
+}
+
 function getStoredLocalSettings() {
   try {
     const raw = localStorage.getItem('pms_system_settings') || sessionStorage.getItem('pms_system_settings')
     const storedName = localStorage.getItem('pms_app_name') || sessionStorage.getItem('pms_app_name')
-    const parsed = raw ? JSON.parse(raw) : {}
+    const parsed = raw ? sanitizeLocalSettings(JSON.parse(raw)) : {}
     return {
       ...initialSettings,
       ...parsed,
@@ -191,9 +203,10 @@ function SystemSettings() {
             if (!unwrapped.appName && current.appName) {
               merged.appName = current.appName
             }
-            // Sync to local storage
+            // Sync non-secret preferences to local storage
             try {
-              localStorage.setItem('pms_system_settings', JSON.stringify(merged))
+              const safeSettings = sanitizeLocalSettings(merged)
+              localStorage.setItem('pms_system_settings', JSON.stringify(safeSettings))
               if (merged.appName) {
                 localStorage.setItem('pms_app_name', merged.appName)
               }
@@ -277,10 +290,11 @@ function SystemSettings() {
     setError('')
     setFeedback('')
 
-    // 1. Immediately persist to localStorage and broadcast live update
+    // 1. Persist non-secret preferences to localStorage and broadcast live update
     try {
-      localStorage.setItem('pms_system_settings', JSON.stringify(settings))
-      sessionStorage.setItem('pms_system_settings', JSON.stringify(settings))
+      const safeSettings = sanitizeLocalSettings(settings)
+      localStorage.setItem('pms_system_settings', JSON.stringify(safeSettings))
+      sessionStorage.setItem('pms_system_settings', JSON.stringify(safeSettings))
       if (settings.appName) {
         localStorage.setItem('pms_app_name', settings.appName)
         sessionStorage.setItem('pms_app_name', settings.appName)
@@ -288,7 +302,7 @@ function SystemSettings() {
       }
     } catch { /* ignore storage errors */ }
 
-    window.dispatchEvent(new CustomEvent('pms:settings-updated', { detail: settings }))
+    window.dispatchEvent(new CustomEvent('pms:settings-updated', { detail: sanitizeLocalSettings(settings) }))
     window.dispatchEvent(new CustomEvent('pms:appname-changed', { detail: settings.appName || '' }))
 
     if (pendingLogo) {
@@ -308,11 +322,9 @@ function SystemSettings() {
       setFeedback(successMsg)
       showToast(successMsg, 'success')
     } catch (requestError) {
-      console.warn('Backend settings update warning:', requestError)
-      // Even if backend fails/warns, local save succeeded and live change is active
-      const msg = 'Settings saved locally and updated live.'
-      setFeedback(msg)
-      showToast(msg, 'success')
+      const msg = requestError?.message || 'Failed to save system settings to the server.'
+      setError(msg)
+      showToast(msg, 'error')
     } finally {
       setSaving(false)
     }
@@ -571,7 +583,7 @@ function SystemSettings() {
         <SuperAdminTopbar onMenu={() => setSidebarOpen((value) => !value)} />
         <section className="settings-heading"><div><h1>System Settings</h1><span>Configure global pharmacy platform preferences.</span></div></section>
         <form className="settings-card" onSubmit={saveSettings}>
-          <nav className="settings-tabs" aria-label="Settings sections">{[['general', 'General Settings'], ['email', 'Email Settings'], ['sms', 'SMS Settings'], ['payment', 'Payment Settings'], ['language', 'Language']].map(([value, label]) => <button key={value} className={`${value} ${tab === value ? 'active' : ''}`} onClick={() => setTab(value)} type="button" aria-pressed={tab === value}><SettingsIcon name={value} />{label}</button>)}<span className="settings-live"><i />Live</span></nav>
+          <nav className="settings-tabs" aria-label="Settings sections">{[['general', 'General Settings'], ['email', 'Email Settings'], ['sms', 'SMS Settings'], ['payment', 'Payment Settings'], ['language', 'Language']].map(([value, label]) => <button key={value} className={`${value} ${tab === value ? 'active' : ''}`} onClick={() => { setTab(value); setError(''); setFeedback('') }} type="button" aria-pressed={tab === value}><SettingsIcon name={value} />{label}</button>)}<span className="settings-live"><i />Live</span></nav>
           {loading ? <div className="settings-state">Loading current settings...</div> : <>
             {error ? <div className="settings-alert">{error}</div> : null}
             {tab === 'language' ? <div className="settings-language-panel"><h2>Language</h2><p>Choose the display language for Super Admin, Admin, and Pharmacist screens.</p><label className="settings-field"><span className="settings-field-label">Display Language</span><span className="settings-control"><select value={language} onChange={(event) => setLanguage(event.target.value)}>{LANGUAGES.map((option) => <option key={option.value} value={option.value} lang={option.value} translate="no">{option.label}</option>)}</select></span></label><p role="status">Language changes apply immediately and are saved in this browser.</p></div> : null}

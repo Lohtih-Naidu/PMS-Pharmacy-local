@@ -926,11 +926,13 @@ export default function Stock({ initialView }) {
 
     setLoading(true)
     try {
+      const normalizedType = String(adjustmentForm.type || '').toLowerCase() === 'decrease' ? 'Decrease' : 'Increase'
+      const numericBatchId = Number(adjustmentForm.batchId)
       const body = {
-        medicineId: adjustmentForm.medicineId,
-        batchId: adjustmentForm.batchId || undefined,
+        medicineId: Number(adjustmentForm.medicineId) || adjustmentForm.medicineId,
+        batchId: Number.isFinite(numericBatchId) && numericBatchId > 0 ? numericBatchId : undefined,
         quantity: Number(adjustmentForm.quantity),
-        type: adjustmentForm.type,
+        type: normalizedType,
         reason: adjustmentForm.reason,
         notes: adjustmentForm.notes || undefined
       }
@@ -1376,19 +1378,27 @@ export default function Stock({ initialView }) {
                 <div className="valuation-summary-row">
                   <div className="valuation-metric">
                     <label>Total Inventory Value</label>
-                    <span>₹{Number(summaryData?.totalInventoryValue || summaryData?.totalCost || 0).toLocaleString()}</span>
+                    <span>₹{Number(summaryData?.totalInventoryValue ?? summaryData?.purchaseValue ?? summaryData?.PurchaseValue ?? summaryData?.totalCost ?? 0).toLocaleString()}</span>
                   </div>
                   <div className="valuation-metric">
                     <label>Total Cost Value</label>
-                    <span>₹{Number(summaryData?.totalCostValue || summaryData?.totalCost || 0).toLocaleString()}</span>
+                    <span>₹{Number(summaryData?.totalCostValue ?? summaryData?.purchaseValue ?? summaryData?.PurchaseValue ?? summaryData?.totalCost ?? 0).toLocaleString()}</span>
                   </div>
                   <div className="valuation-metric">
                     <label>Potential Selling Value</label>
-                    <span>₹{Number(summaryData?.potentialSellingValue || summaryData?.potentialSales || 0).toLocaleString()}</span>
+                    <span>₹{Number(summaryData?.potentialSellingValue ?? summaryData?.sellingValue ?? summaryData?.SellingValue ?? summaryData?.potentialSales ?? 0).toLocaleString()}</span>
                   </div>
                   <div className="valuation-metric">
                     <label>Estimated Profit</label>
-                    <span style={{ color: '#10b981' }}>₹{Number(summaryData?.estimatedProfit || summaryData?.profit || 0).toLocaleString()}</span>
+                    <span style={{ color: '#10b981' }}>₹{Number(
+                      summaryData?.estimatedProfit ??
+                      summaryData?.profit ??
+                      Math.max(
+                        0,
+                        Number(summaryData?.sellingValue ?? summaryData?.SellingValue ?? summaryData?.potentialSellingValue ?? 0) -
+                        Number(summaryData?.purchaseValue ?? summaryData?.PurchaseValue ?? summaryData?.totalCostValue ?? 0)
+                      )
+                    ).toLocaleString()}</span>
                   </div>
                 </div>
               </div>
