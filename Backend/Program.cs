@@ -143,6 +143,11 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+});
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(
@@ -153,7 +158,7 @@ builder.Services.AddCors(options =>
                 .AllowAnyOrigin()
                 .AllowAnyHeader()
                 .AllowAnyMethod()
-                .WithExposedHeaders("Content-Disposition", "X-Request-Id");
+                .WithExposedHeaders("Content-Disposition", "X-Request-Id", "Server-Timing");
         });
 });
 
@@ -509,11 +514,21 @@ app.UseSwaggerUI(options =>
             .DocExpansion.None);
 });
 
-// Phase 12: measure slow API requests without recording credentials or payloads.
-// This measures request duration, not browser rendering or ngrok round trips.
+// Phase 12: measure API request latency, expose Server-Timing, and log slow endpoints without credentials or payloads.
+// This measures server request duration, not browser rendering or tunnel round trips.
 app.Use(async (context, next) =>
 {
     var watch = Stopwatch.StartNew();
+    context.Response.OnStarting(() =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            context.Response.Headers["X-Request-Id"] = context.TraceIdentifier;
+            context.Response.Headers.Append("Server-Timing", $"app;dur={watch.Elapsed.TotalMilliseconds:0.##}");
+        }
+        return Task.CompletedTask;
+    });
+
     try
     {
         await next(context);
@@ -523,16 +538,22 @@ app.Use(async (context, next) =>
         watch.Stop();
         if (context.Request.Path.StartsWithSegments("/api") && watch.ElapsedMilliseconds >= 1000)
         {
+            var role = context.User.FindFirstValue(ClaimTypes.Role) ?? "anonymous";
+            var pharmacyId = context.User.FindFirstValue("PharmacyId") ?? "-";
+            var branchId = context.User.FindFirstValue("BranchId") ?? "-";
             var logger = context.RequestServices.GetRequiredService<ILoggerFactory>()
                 .CreateLogger("PmsSlowApi");
-            logger.LogWarning("Slow API {Method} {Path} returned {Status} in {ElapsedMs}ms; trace {TraceId}",
-                context.Request.Method, context.Request.Path.Value, context.Response.StatusCode,
-                watch.ElapsedMilliseconds, context.TraceIdentifier);
+            logger.LogWarning(
+                "Slow API {Method} {Path} role={Role} pharmacy={PharmacyId} branch={BranchId} status={Status} elapsedMs={ElapsedMs} trace={TraceId}",
+                context.Request.Method, context.Request.Path.Value, role, pharmacyId, branchId,
+                context.Response.StatusCode, watch.ElapsedMilliseconds, context.TraceIdentifier);
         }
     }
 });
 
 app.UseHttpsRedirection();
+
+app.UseResponseCompression();
 
 // Keep this only if the project uses files from wwwroot.
 app.UseStaticFiles();
