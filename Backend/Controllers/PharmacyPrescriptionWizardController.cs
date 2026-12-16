@@ -45,7 +45,7 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
     [HttpGet("patients")]
     public async Task<IActionResult> Patients([FromQuery] string? search, [FromQuery] int? branchId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken cancellationToken = default)
     {
-        var a = await _access.ResolveAsync(User, branchId);
+        var a = await _access.ResolveAsync(User, branchId, null, cancellationToken);
         if (a.Error != null) return StatusCode(403, new { message = a.Error });
         if (!await _access.CanAsync(a.User, "Prescriptions", "View")) return Forbid();
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 100);
@@ -63,7 +63,7 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
     [HttpGet("medicines")]
     public async Task<IActionResult> Medicines([FromQuery] string? search, [FromQuery] int? branchId, [FromQuery] int page = 1, [FromQuery] int pageSize = 30, CancellationToken cancellationToken = default)
     {
-        var a = await _access.ResolveAsync(User, branchId);
+        var a = await _access.ResolveAsync(User, branchId, null, cancellationToken);
         if (a.Error != null) return StatusCode(403, new { message = a.Error });
         if (!await _access.CanAsync(a.User, "Medicines", "View")) return Forbid();
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 100);
