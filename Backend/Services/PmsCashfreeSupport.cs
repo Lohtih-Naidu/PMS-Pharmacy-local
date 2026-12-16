@@ -45,15 +45,35 @@ public sealed class PmsCashfreeSupport
         return Encoding.UTF8.GetString(plaintext);
     }
     public const int SharedMerchantBranchId = 0;
+    public const string SandboxBaseUrl = "https://sandbox.cashfree.com/pg/";
+    public const string ProductionBaseUrl = "https://api.cashfree.com/pg/";
+
+    public static bool IsLiveEnvironment(string? environment) =>
+        string.Equals(environment?.Trim(), "Live", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(environment?.Trim(), "Production", StringComparison.OrdinalIgnoreCase);
+
+    public static string? NormalizeEnvironment(string? environment)
+    {
+        var trimmed = environment?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return null;
+        if (string.Equals(trimmed, "Live", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "Production", StringComparison.OrdinalIgnoreCase))
+            return "Live";
+        if (string.Equals(trimmed, "Test", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "Sandbox", StringComparison.OrdinalIgnoreCase))
+            return "Test";
+        return null;
+    }
 
     public HttpClient Client(BranchGatewaySettings merchant) =>
         Client(merchant.Environment, merchant.KeyId, Decrypt(merchant.EncryptedKeySecret));
 
     public HttpClient Client(string environment, string appId, string secret)
     {
+        if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(secret))
+            throw new InvalidOperationException("Cashfree credentials are not configured.");
         var client = _factory.CreateClient("PmsCashfree");
-        client.BaseAddress = new Uri(environment == "Live"
-            ? "https://api.cashfree.com/pg/" : "https://sandbox.cashfree.com/pg/");
+        client.BaseAddress = new Uri(IsLiveEnvironment(environment) ? ProductionBaseUrl : SandboxBaseUrl);
         client.DefaultRequestHeaders.Add("x-api-version", "2025-01-01");
         client.DefaultRequestHeaders.Add("x-client-id", appId);
         client.DefaultRequestHeaders.Add("x-client-secret", secret);
@@ -80,6 +100,18 @@ public sealed class PmsCashfreeSupport
             return null;
         var data = root.GetProperty("data");
         return data.GetProperty("link_status").GetString() == "PAID"
+            ? data.GetProperty("link_id").GetString() : null;
+    }
+
+    public static string? ReadLinkEventReference(byte[] body)
+    {
+        using var json = JsonDocument.Parse(body);
+        var root = json.RootElement;
+        if (root.GetProperty("type").GetString() != "PAYMENT_LINK_EVENT")
+            return null;
+        var data = root.GetProperty("data");
+        var status = data.GetProperty("link_status").GetString();
+        return status is "PAID" or "EXPIRED" or "CANCELLED" or "TERMINATED"
             ? data.GetProperty("link_id").GetString() : null;
     }
 

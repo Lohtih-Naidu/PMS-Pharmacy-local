@@ -1,12 +1,38 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getPharmacistAssignmentStatus } from '../../../config/api'
+import {
+  getPharmacistAssignmentStatus,
+  getPharmacistProfile,
+  updatePharmacistProfile,
+} from '../../../config/api'
 import { useToast } from '../../../components/ToastProvider'
 import SettingsPageShell from './SettingsPageShell'
 import {
   getPharmacistProfileDetails,
   savePharmacistProfileDetails,
 } from './pharmacistSettingsStorage'
+
+function syncStoredPharmacistUser(serverProfile) {
+  if (typeof window === 'undefined' || !serverProfile || typeof serverProfile !== 'object') return
+  for (const storage of [sessionStorage, localStorage]) {
+    try {
+      const raw = storage.getItem('pharmacistUser')
+      const current = raw ? JSON.parse(raw) : {}
+      const next = {
+        ...current,
+        name: serverProfile.name ?? current.name,
+        email: serverProfile.email ?? current.email,
+        phone: serverProfile.phone ?? serverProfile.mobileNumber ?? current.phone,
+        mobileNumber: serverProfile.mobileNumber ?? serverProfile.phone ?? current.mobileNumber,
+        pharmacyName: serverProfile.pharmacyName ?? current.pharmacyName,
+        branchName: serverProfile.branchName ?? current.branchName,
+      }
+      storage.setItem('pharmacistUser', JSON.stringify(next))
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
 
 function getInitials(name) {
   const clean = String(name || '').trim()
@@ -32,31 +58,66 @@ export default function AccountSettings() {
 
   useEffect(() => {
     let active = true
-    getPharmacistAssignmentStatus()
-      .then((response) => {
-        if (!active || !response) return
-        const payload = response?.data || response
-        if (payload && typeof payload === 'object') {
+    Promise.allSettled([getPharmacistProfile(), getPharmacistAssignmentStatus()])
+      .then(([profileRes, assignmentRes]) => {
+        if (!active) return
+        const serverProfile =
+          profileRes.status === 'fulfilled'
+            ? profileRes.value?.profile || profileRes.value?.Profile || profileRes.value?.data || profileRes.value
+            : null
+        const assignmentPayload =
+          assignmentRes.status === 'fulfilled'
+            ? assignmentRes.value?.data || assignmentRes.value
+            : null
+
+        if (serverProfile && typeof serverProfile === 'object') {
+          syncStoredPharmacistUser(serverProfile)
+          const saved = savePharmacistProfileDetails({
+            name: serverProfile.name ?? serverProfile.Name,
+            phone: serverProfile.phone ?? serverProfile.Phone ?? serverProfile.mobileNumber ?? serverProfile.MobileNumber,
+          })
+          setProfile({
+            ...saved,
+            email: serverProfile.email ?? serverProfile.Email ?? saved.email,
+            role: serverProfile.role ?? serverProfile.Role ?? saved.role,
+            assignedPharmacy:
+              serverProfile.pharmacyName ??
+              serverProfile.PharmacyName ??
+              assignmentPayload?.pharmacyName ??
+              assignmentPayload?.PharmacyName ??
+              saved.assignedPharmacy,
+            assignedBranch:
+              serverProfile.branchName ??
+              serverProfile.BranchName ??
+              assignmentPayload?.branchName ??
+              assignmentPayload?.BranchName ??
+              saved.assignedBranch,
+          })
+          setForm({
+            name: serverProfile.name ?? serverProfile.Name ?? saved.name,
+            phone: serverProfile.phone ?? serverProfile.Phone ?? serverProfile.mobileNumber ?? serverProfile.MobileNumber ?? saved.phone,
+          })
+          setAssignmentNote('')
+        } else if (assignmentPayload && typeof assignmentPayload === 'object') {
           const refreshed = getPharmacistProfileDetails()
           setProfile((prev) => ({
             ...refreshed,
             assignedPharmacy:
-              payload.pharmacyName ||
-              payload.pharmacy?.name ||
+              assignmentPayload.pharmacyName ||
+              assignmentPayload.PharmacyName ||
+              assignmentPayload.pharmacy?.name ||
               refreshed.assignedPharmacy ||
               prev.assignedPharmacy,
             assignedBranch:
-              payload.branchName ||
-              payload.branchLocation ||
-              payload.branch?.name ||
+              assignmentPayload.branchName ||
+              assignmentPayload.BranchName ||
+              assignmentPayload.branchLocation ||
+              assignmentPayload.branch?.name ||
               refreshed.assignedBranch ||
               prev.assignedBranch,
           }))
           setAssignmentNote('')
-        }
-      })
-      .catch(() => {
-        if (active) {
+        } else {
           setAssignmentNote('Showing stored session assignment details.')
         }
       })
@@ -83,7 +144,7 @@ export default function AccountSettings() {
     setMode('edit')
   }
 
-  function handleSave(event) {
+  async function handleSave(event) {
     event.preventDefault()
     const cleanName = String(form.name || '').trim()
     const cleanPhone = String(form.phone || '').replace(/\D/g, '').slice(0, 15)
@@ -101,16 +162,45 @@ export default function AccountSettings() {
     setError('')
     setStatusMessage('')
     try {
-      const updated = savePharmacistProfileDetails({
+      const response = await updatePharmacistProfile({
         name: cleanName,
         phone: cleanPhone,
       })
-      setProfile(updated)
+      const serverProfile = response?.profile || response?.Profile || response?.data || {
+        name: cleanName,
+        phone: cleanPhone,
+      }
+      syncStoredPharmacistUser(serverProfile)
+      const updated = savePharmacistProfileDetails({
+        name: serverProfile.name ?? serverProfile.Name ?? cleanName,
+        phone: serverProfile.phone ?? serverProfile.Phone ?? cleanPhone,
+      })
+      setProfile((prev) => ({
+        ...prev,
+        ...updated,
+        assignedPharmacy: serverProfile.pharmacyName ?? serverProfile.PharmacyName ?? prev.assignedPharmacy,
+        assignedBranch: serverProfile.branchName ?? serverProfile.BranchName ?? prev.assignedBranch,
+      }))
       setForm({ name: updated.name, phone: updated.phone })
       setMode('view')
-      const msg = 'Display name and phone preference saved locally in this browser.'
+      const msg = response?.message || response?.Message || 'Profile updated successfully.'
       setStatusMessage(msg)
       showToast(msg)
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 405 || err?.status === 501 || !err?.status) {
+        const updated = savePharmacistProfileDetails({
+          name: cleanName,
+          phone: cleanPhone,
+        })
+        setProfile(updated)
+        setForm({ name: updated.name, phone: updated.phone })
+        setMode('view')
+        const msg = 'Display name and phone preference saved locally in this browser.'
+        setStatusMessage(msg)
+        showToast(msg)
+      } else {
+        setError(err?.message || 'Unable to update pharmacist profile.')
+      }
     } finally {
       setSaving(false)
     }
@@ -311,7 +401,7 @@ export default function AccountSettings() {
 
             <div className="pharm-settings-actions-bar">
               <p className="pharm-settings-note">
-                Pharmacist self-profile updates are not provided by the server API; changes apply as local browser display preferences.
+                Your name and phone number are saved to your pharmacist account; email, role, pharmacy, and branch are managed by your Pharmacy Admin.
               </p>
               <div className="pharm-settings-actions-group">
                 <button

@@ -57,8 +57,23 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
     private readonly PharmacyWorkflowAccess _access;
     private readonly PmsCashfreeSupport _cashfree;
     private readonly IWebHostEnvironment _environment;
-    public PharmacyGatewayPaymentsController(AppDbContext db, PharmacyWorkflowAccess access, PmsCashfreeSupport cashfree, IWebHostEnvironment environment)
-    { _db = db; _access = access; _cashfree = cashfree; _environment = environment; }
+    private readonly PharmacyInvoiceFinalizationService _invoiceService;
+    private readonly IPharmacyRealtimeNotifier _realtime;
+    public PharmacyGatewayPaymentsController(
+        AppDbContext db,
+        PharmacyWorkflowAccess access,
+        PmsCashfreeSupport cashfree,
+        IWebHostEnvironment environment,
+        PharmacyInvoiceFinalizationService invoiceService,
+        IPharmacyRealtimeNotifier realtime)
+    {
+        _db = db;
+        _access = access;
+        _cashfree = cashfree;
+        _environment = environment;
+        _invoiceService = invoiceService;
+        _realtime = realtime;
+    }
 
     private async Task<(PharmacyBill? Bill, int UserId, string? Error)> BillAccess(int billId, string permission = "View")
     {
@@ -207,43 +222,48 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             bankTransfer = offlineSettings?.BankEnabled ?? true
         };
         var paid = await NetPaid(bill!);
+        var invoiceSnapshot = await _db.PharmacyInvoiceSnapshots.AsNoTracking()
+            .Where(x => x.BillId == billId && x.PharmacyId == bill!.PharmacyId && x.BranchId == bill.BranchId)
+            .Select(x => new { x.InvoiceStatus, x.InvoiceNumber })
+            .FirstOrDefaultAsync();
         return Ok(new { data = new { billId, grandTotal = bill!.GrandTotal, paidAmount = paid, balanceDue = Math.Max(0m, bill.GrandTotal - paid),
             status = paid >= bill.GrandTotal ? "Paid" : paid > 0 ? "PartiallyPaid" : "Pending",
+            invoiceStatus = invoiceSnapshot?.InvoiceStatus ?? (paid >= bill.GrandTotal ? "PendingRender" : "Pending"),
+            invoiceNumber = invoiceSnapshot?.InvoiceNumber,
             currency = "INR", methods, allowPartialPayments = offlineSettings?.PartialPaymentsEnabled ?? true,
             branchId = await _access.PublicBranchAsync(bill.PharmacyId, bill.BranchId) } });
     }
 
     [HttpGet("bills/{billId:int}/invoice-pdf")]
-    public async Task<IActionResult> InvoicePdf(int billId)
+    public async Task<IActionResult> InvoicePdf(int billId, CancellationToken ct)
     {
         var (bill, _, error) = await BillAccess(billId);
         if (error != null) return StatusCode(error == "Bill not found." ? 404 : 403, new { message = error });
-        var pharmacy = await _db.Pharmacies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PharmacyId);
-        var branch = await _db.Branches.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.BranchId);
-        var patient = await _db.Patients.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PatientId && x.PharmacyId == bill.PharmacyId);
-        var items = await _db.PharmacyBillItems.AsNoTracking().Where(x => x.PharmacyBillId == billId).ToListAsync();
-        var paid = await NetPaid(bill!);
-        var bytes = Document.Create(document => document.Page(page => {
-            page.Size(PageSizes.A4); page.Margin(35);
-            page.Content().Column(column => {
-                column.Spacing(8);
-                column.Item().Text(pharmacy?.Name ?? "Pharmacy").FontSize(18).Bold();
-                column.Item().Text($"Branch: {branch?.Name ?? ""}  |  Bill #{billId}");
-                column.Item().Text($"Patient: {patient?.Name ?? ""}  |  Date (UTC): {bill!.BillDate:yyyy-MM-dd HH:mm}");
-                column.Item().LineHorizontal(1);
-                foreach (var item in items)
-                    column.Item().Text($"{item.MedicineName}   Qty: {item.Quantity}   Rate: INR {item.Rate:0.00}   Total: INR {item.Total:0.00}");
-                column.Item().LineHorizontal(1);
-                column.Item().Text($"Subtotal: INR {bill.SubTotal:0.00}");
-                column.Item().Text($"Discount: INR {bill.Discount:0.00}");
-                column.Item().Text($"GST: INR {bill.GSTAmount:0.00}");
-                column.Item().Text($"Total: INR {bill.GrandTotal:0.00}").Bold();
-                column.Item().Text($"Paid: INR {paid:0.00}  |  Balance: INR {Math.Max(0, bill.GrandTotal-paid):0.00}");
-                column.Item().Text("Generated from verified PMS billing records.").FontSize(9);
-            });
-        })).GeneratePdf();
+
+        var snapshot = await _db.PharmacyInvoiceSnapshots.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.BillId == billId && x.PharmacyId == bill!.PharmacyId && x.BranchId == bill.BranchId, ct);
+
+        byte[] bytes;
+        string fileName;
+        if (snapshot is not null)
+        {
+            bytes = await _invoiceService.RenderFinalizedPdfAsync(snapshot, ct);
+            var safeInv = System.Text.RegularExpressions.Regex.Replace(snapshot.InvoiceNumber, @"[^A-Za-z0-9_-]", "-");
+            fileName = $"invoice-{safeInv}.pdf";
+        }
+        else
+        {
+            var pharmacy = await _db.Pharmacies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PharmacyId, ct);
+            var branch = await _db.Branches.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.BranchId, ct);
+            var patient = await _db.Patients.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PatientId && x.PharmacyId == bill.PharmacyId, ct);
+            var items = await _db.PharmacyBillItems.AsNoTracking().Where(x => x.PharmacyBillId == billId).ToListAsync(ct);
+            var paid = await NetPaid(bill!);
+            bytes = PharmacyInvoiceFinalizationService.RenderDraftPdf(bill!, pharmacy, branch, patient, items, paid);
+            fileName = $"draft-bill-{billId}.pdf";
+        }
+
         Response.Headers["Cache-Control"] = "no-store, private";
-        return File(bytes, "application/pdf", $"pharmacy-bill-{billId}.pdf");
+        return File(bytes, "application/pdf", fileName);
     }
 
     [HttpGet("bills/{billId:int}/history")]
@@ -540,6 +560,7 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
                 await _db.PharmacyGatewayAttempts.Where(x => x.Id == attempt.Id &&
                         (x.Status == "Pending" || (x.CashfreeOrderId != null && x.Status == "EXPIRED")))
                     .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, terminalStatus), ct);
+                return Ok(new { data = new { paymentAttemptId = attempt.Id, providerStatus = status } });
             }
             return StatusCode(webhook ? 503 : 200, new { data = new { paymentAttemptId = attempt.Id, providerStatus = status } });
         }
@@ -579,9 +600,12 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             Status = "Paid", ReceivedByUserId = attempt.CreatedByUserId
         });
         attempt.Status = "Captured";
-        bill.PaymentStatus = paid + attempt.Amount >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
+        var newPaid = paid + attempt.Amount;
+        bill.PaymentStatus = newPaid >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
         await _db.SaveChangesAsync(ct);
+        await _invoiceService.TryFinalizeInTransactionAsync(bill, newPaid, attempt.CreatedByUserId, ct);
         await tx.CommitAsync(ct);
+        try { await _realtime.PublishReportsChangedAsync(bill.PharmacyId, bill.BranchId, new[] { "sales", "payments" }, ct); } catch { }
         return Ok(new { data = new { status = attempt.Status, paymentAttemptId = attempt.Id,
             billId = bill.Id, paidAmount = attempt.Amount, balanceDue = Math.Max(0, bill.GrandTotal - paid - attempt.Amount) } });
     }
@@ -607,8 +631,8 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
                     ? merchant.EncryptedKeySecret : merchant.EncryptedWebhookSecret)))
                 return Unauthorized();
             using var json = JsonDocument.Parse(raw);
-            reference = PmsCashfreeOrders.ReadSuccessfulOrderEvent(json.RootElement)
-                ?? PmsCashfreeSupport.ReadPaidLinkEvent(raw);
+            reference = PmsCashfreeOrders.ReadOrderWebhookReference(json.RootElement)
+                ?? PmsCashfreeSupport.ReadLinkEventReference(raw);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         { return BadRequest(); }
@@ -623,7 +647,7 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             (x.CashfreeLinkId == reference || x.CashfreeOrderId == reference), ct);
         if (attempt == null)
             return StatusCode(503);
-        if (attempt.Status == "Captured")
+        if (attempt.Status is "Captured" or "CANCELLED" or "TERMINATED" or "ExpiredConfirmed")
             return Ok();
         return await ConfirmCashfreePayment(attempt, merchant, ct, webhook: true);
     }
@@ -737,9 +761,12 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             PaymentMode = "Cash", TransactionId = $"PMS-CASH-{Guid.NewGuid():N}", PaidAmount = dto.Amount,
             Status = "Paid", ReceivedByUserId = user,
             Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim() });
-        bill.PaymentStatus = paid + dto.Amount >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
+        var newPaid = paid + dto.Amount;
+        bill.PaymentStatus = newPaid >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
         await _db.SaveChangesAsync(ct);
+        await _invoiceService.TryFinalizeInTransactionAsync(bill, newPaid, user, ct);
         await tx.CommitAsync(ct);
+        try { await _realtime.PublishReportsChangedAsync(bill.PharmacyId, bill.BranchId, new[] { "sales", "payments" }, ct); } catch { }
         if (realtime != null)
         {
             await realtime.PublishAsync(bill.PharmacyId, bill.BranchId, "BillPaymentUpdated", new { BillId = bill.Id, bill.PaymentStatus });
@@ -812,9 +839,34 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         _db.PharmacyPayments.Add(new PharmacyPayment { PharmacyId = bill.PharmacyId, BranchId = bill.BranchId, PharmacyBillId = bill.Id,
             PaymentMode = "BankTransfer", TransactionId = tracked.Utr, PaidAmount = tracked.Amount, Status = "Paid", ReceivedByUserId = user });
         tracked.Status = "Verified"; tracked.VerifiedByUserId = user; tracked.VerifiedAt = DateTime.UtcNow;
-        bill.PaymentStatus = paid + tracked.Amount >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
-        await _db.SaveChangesAsync(); await tx.CommitAsync();
+        var newPaid = paid + tracked.Amount;
+        bill.PaymentStatus = newPaid >= bill.GrandTotal ? "Paid" : "PartiallyPaid";
+        await _db.SaveChangesAsync(ct);
+        await _invoiceService.TryFinalizeInTransactionAsync(bill, newPaid, user, ct);
+        await tx.CommitAsync(ct);
         return Ok(new { data = new { transferId = id, status = "Verified", billStatus = bill.PaymentStatus } });
+    }
+
+    [HttpPost("bills/{billId:int}/complete-zero-value")]
+    public async Task<IActionResult> CompleteZeroValueBill(int billId, CancellationToken ct)
+    {
+        var (bill, user, error) = await BillAccess(billId, "Create");
+        if (error != null) return StatusCode(error == "Bill not found." ? 404 : 403, new { message = error });
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        bill = await LockBill(bill!, ct);
+        if (bill == null) return NotFound();
+        if (bill.PaymentStatus == "Cancelled")
+            return BadRequest(new { message = "A cancelled bill cannot be finalized." });
+        if (bill.GrandTotal > 0m)
+            return Conflict(new { message = "Only zero-value bills can use zero-value completion." });
+
+        bill.PaymentStatus = "Paid";
+        await _db.SaveChangesAsync(ct);
+        var snapshot = await _invoiceService.TryFinalizeInTransactionAsync(bill, 0m, user, ct);
+        await tx.CommitAsync(ct);
+
+        return Ok(new { data = new { billId = bill.Id, status = "Paid", invoiceNumber = snapshot?.InvoiceNumber } });
     }
 
     [HttpGet("transactions")]

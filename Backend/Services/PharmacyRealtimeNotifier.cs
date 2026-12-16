@@ -6,6 +6,7 @@ namespace AuthDemo.Services;
 public interface IPharmacyRealtimeNotifier
 {
     Task PublishAsync(int pharmacyId, int branchId, string eventName, object payload, CancellationToken ct = default);
+    Task PublishReportsChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default);
 }
 
 public sealed class PharmacyRealtimeNotifier : IPharmacyRealtimeNotifier
@@ -19,5 +20,21 @@ public sealed class PharmacyRealtimeNotifier : IPharmacyRealtimeNotifier
             throw new ArgumentOutOfRangeException(nameof(pharmacyId), "Pharmacy and branch identifiers must be positive.");
         return _hub.Clients.Group(PharmacyHub.BranchGroup(pharmacyId, branchId))
             .SendAsync(eventName, new { PharmacyId = pharmacyId, BranchId = branchId, Data = payload }, ct);
+    }
+
+    public Task PublishReportsChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default)
+    {
+        if (pharmacyId <= 0 || branchId <= 0)
+            return Task.CompletedTask;
+
+        return _hub.Clients.Group(PharmacyHub.BranchGroup(pharmacyId, branchId))
+            .SendAsync("ReportsChanged", new
+            {
+                eventId = Guid.NewGuid().ToString("N"),
+                pharmacyId,
+                branchId,
+                domains,
+                occurredAt = DateTime.UtcNow
+            }, ct);
     }
 }

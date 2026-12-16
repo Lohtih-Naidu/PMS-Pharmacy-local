@@ -1370,11 +1370,8 @@ public class PharmacySuperAdminController : ControllerBase
     [HttpGet("settings/payment")]
     public async Task<IActionResult> GetPlatformPaymentSettings(CancellationToken cancellationToken)
     {
-        var profile = await _db.BranchGatewaySettings.AsNoTracking()
-            .FirstOrDefaultAsync(
-                x => x.PharmacyId == PharmacySubscriptionCashfree.PlatformPharmacyId &&
-                     x.BranchId == PharmacySubscriptionCashfree.PlatformActiveBranchId,
-                cancellationToken);
+        var profile = await _db.PharmacyPaymentProfiles.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.PharmacyId == PharmacySubscriptionCashfree.PlatformProfileId, cancellationToken);
 
         if (profile == null)
         {
@@ -1397,17 +1394,31 @@ public class PharmacySuperAdminController : ControllerBase
             });
         }
 
+        var hasValidSecret = false;
+        if (!string.IsNullOrWhiteSpace(profile.EncryptedPlatformSecret))
+        {
+            try
+            {
+                _ = _cashfreeSupport.Decrypt(profile.EncryptedPlatformSecret);
+                hasValidSecret = true;
+            }
+            catch
+            {
+                hasValidSecret = false;
+            }
+        }
+
         return Ok(new
         {
             Success = true,
             Settings = new
             {
-                profile.Id,
-                profile.MerchantName,
-                profile.Environment,
-                profile.KeyId,
-                HasKeySecret = !string.IsNullOrWhiteSpace(profile.EncryptedKeySecret),
-                HasWebhookSecret = !string.IsNullOrWhiteSpace(profile.EncryptedWebhookSecret),
+                Id = profile.PharmacyId,
+                MerchantName = "Platform Subscriptions",
+                Environment = profile.PlatformEnvironment ?? "Test",
+                KeyId = profile.PlatformAppId ?? "",
+                HasKeySecret = hasValidSecret,
+                HasWebhookSecret = hasValidSecret,
                 profile.UpdatedAt,
                 Source = "Database"
             }
@@ -1424,82 +1435,66 @@ public class PharmacySuperAdminController : ControllerBase
             return BadRequest(new { Success = false, Message = "Environment must be 'Test' or 'Live'." });
 
         var keyId = (dto.KeyId ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(keyId))
-            return BadRequest(new { Success = false, Message = "Cashfree App ID / KeyId is required." });
+        if (string.IsNullOrWhiteSpace(keyId) || keyId.Any(char.IsWhiteSpace))
+            return BadRequest(new { Success = false, Message = "A valid Cashfree App ID / KeyId is required." });
 
-        var existing = await _db.BranchGatewaySettings.FirstOrDefaultAsync(
-            x => x.PharmacyId == PharmacySubscriptionCashfree.PlatformPharmacyId &&
-                 x.BranchId == PharmacySubscriptionCashfree.PlatformActiveBranchId,
-            cancellationToken);
+        var existing = await _db.PharmacyPaymentProfiles
+            .SingleOrDefaultAsync(x => x.PharmacyId == PharmacySubscriptionCashfree.PlatformProfileId, cancellationToken);
 
-        if (existing == null && string.IsNullOrWhiteSpace(dto.KeySecret))
-            return BadRequest(new { Success = false, Message = "Cashfree Secret Key is required for initial setup." });
+        var identityOrEnvChanged = existing == null ||
+            !string.Equals(existing.PlatformAppId, keyId, StringComparison.Ordinal) ||
+            !string.Equals(existing.PlatformEnvironment, env, StringComparison.Ordinal);
+
+        if (string.IsNullOrWhiteSpace(dto.KeySecret) &&
+            (existing == null || string.IsNullOrWhiteSpace(existing.EncryptedPlatformSecret) || identityOrEnvChanged))
+        {
+            return BadRequest(new { Success = false, Message = "Cashfree Secret Key is required when setting or changing the platform account or environment." });
+        }
 
         var now = DateTime.UtcNow;
         var encryptedSecret = !string.IsNullOrWhiteSpace(dto.KeySecret)
             ? _cashfreeSupport.Encrypt(dto.KeySecret.Trim())
-            : existing!.EncryptedKeySecret;
-        var encryptedWebhook = !string.IsNullOrWhiteSpace(dto.WebhookSecret)
-            ? _cashfreeSupport.Encrypt(dto.WebhookSecret.Trim())
-            : (!string.IsNullOrWhiteSpace(dto.KeySecret)
-                ? encryptedSecret
-                : existing!.EncryptedWebhookSecret);
-
-        // Rotate safely: archive previous active credentials under a negative BranchId
-        // so open/pending orders tied to existing.Id still verify against their original key.
-        var credentialsChanged = existing != null && (
-            !string.Equals(existing.KeyId, keyId, StringComparison.Ordinal) ||
-            !string.Equals(existing.Environment, env, StringComparison.Ordinal) ||
-            !string.IsNullOrWhiteSpace(dto.KeySecret) ||
-            !string.IsNullOrWhiteSpace(dto.WebhookSecret));
-
-        if (existing != null && credentialsChanged)
-        {
-            var archived = new BranchGatewaySettings
-            {
-                PharmacyId = PharmacySubscriptionCashfree.PlatformPharmacyId,
-                BranchId = -existing.Id,
-                MerchantName = existing.MerchantName,
-                Environment = existing.Environment,
-                KeyId = existing.KeyId,
-                EncryptedKeySecret = existing.EncryptedKeySecret,
-                EncryptedWebhookSecret = existing.EncryptedWebhookSecret,
-                WebhookRoutingKey = Guid.NewGuid().ToString("N"),
-                UpdatedAt = existing.UpdatedAt
-            };
-            _db.BranchGatewaySettings.Add(archived);
-            await _db.SaveChangesAsync(cancellationToken);
-
-            // Re-point open/unpaid subscription requests to the archived credential snapshot
-            // so pending checkouts continue verifying with the exact key that created them.
-            await _db.PharmacySubscriptionRequests
-                .Where(r => r.GatewaySettingsId == existing.Id && r.Status == "AwaitingPayment")
-                .ExecuteUpdateAsync(s => s.SetProperty(r => r.GatewaySettingsId, archived.Id), cancellationToken);
-        }
+            : existing!.EncryptedPlatformSecret!;
 
         if (existing == null)
         {
-            existing = new BranchGatewaySettings
+            existing = new Models.PharmacyPaymentProfile
             {
-                PharmacyId = PharmacySubscriptionCashfree.PlatformPharmacyId,
-                BranchId = PharmacySubscriptionCashfree.PlatformActiveBranchId,
-                MerchantName = string.IsNullOrWhiteSpace(dto.MerchantName) ? "Platform Subscriptions" : dto.MerchantName.Trim(),
-                Environment = env,
-                KeyId = keyId,
-                EncryptedKeySecret = encryptedSecret,
-                EncryptedWebhookSecret = encryptedWebhook,
+                PharmacyId = PharmacySubscriptionCashfree.PlatformProfileId,
+                PlatformEnvironment = env,
+                PlatformAppId = keyId,
+                EncryptedPlatformSecret = encryptedSecret,
                 UpdatedAt = now
             };
-            _db.BranchGatewaySettings.Add(existing);
+            _db.PharmacyPaymentProfiles.Add(existing);
         }
         else
         {
-            existing.MerchantName = string.IsNullOrWhiteSpace(dto.MerchantName) ? existing.MerchantName : dto.MerchantName.Trim();
-            existing.Environment = env;
-            existing.KeyId = keyId;
-            existing.EncryptedKeySecret = encryptedSecret;
-            existing.EncryptedWebhookSecret = encryptedWebhook;
+            existing.PlatformEnvironment = env;
+            existing.PlatformAppId = keyId;
+            existing.EncryptedPlatformSecret = encryptedSecret;
             existing.UpdatedAt = now;
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        if (identityOrEnvChanged || !string.IsNullOrWhiteSpace(dto.KeySecret) || !existing.ActivePlatformCredentialVersionId.HasValue)
+        {
+            await _db.PlatformCashfreeCredentialVersions
+                .Where(v => v.IsActive)
+                .ExecuteUpdateAsync(s => s.SetProperty(v => v.IsActive, false), cancellationToken);
+
+            var version = new Models.PlatformCashfreeCredentialVersion
+            {
+                Environment = env,
+                AppId = keyId,
+                EncryptedSecret = encryptedSecret,
+                IsActive = true,
+                CreatedAt = now
+            };
+            _db.PlatformCashfreeCredentialVersions.Add(version);
+            await _db.SaveChangesAsync(cancellationToken);
+            existing.ActivePlatformCredentialVersionId = version.Id;
         }
 
         AddAudit("Update Platform Payment Settings", $"Pharmacy Super Admin updated platform Cashfree profile ({env})");
@@ -1511,10 +1506,10 @@ public class PharmacySuperAdminController : ControllerBase
             Message = "Platform Cashfree settings saved successfully.",
             Settings = new
             {
-                existing.Id,
-                existing.MerchantName,
-                existing.Environment,
-                existing.KeyId,
+                Id = existing.PharmacyId,
+                MerchantName = "Platform Subscriptions",
+                Environment = existing.PlatformEnvironment,
+                KeyId = existing.PlatformAppId,
                 HasKeySecret = true,
                 HasWebhookSecret = true,
                 existing.UpdatedAt
@@ -1552,12 +1547,23 @@ public class PharmacySuperAdminController : ControllerBase
     // GET /api/pharmacy-super-admin/notifications
     // ============================================================
 
+    private IQueryable<PharmacyNotification> SuperAdminInboxQuery(int currentUserId) =>
+        _db.PharmacyNotifications.Where(x =>
+            (x.RecipientType == "User" && x.UserId == currentUserId &&
+             (x.RecipientRole == null || x.RecipientRole == "PharmacySuperAdmin")) ||
+            (x.PharmacyId == null && x.RecipientType == "All" &&
+             (x.RecipientRole == null || x.RecipientRole == "PharmacySuperAdmin")));
+
     [HttpGet("notifications")]
     public async Task<IActionResult> Notifications(
         [FromQuery] string status = "all",
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20)
     {
+        var currentUserId = CurrentUserId();
+        if (currentUserId <= 0)
+            return Unauthorized();
+
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
@@ -1585,110 +1591,122 @@ public class PharmacySuperAdminController : ControllerBase
             });
         }
 
-        var query =
-            _db.PharmacyNotifications
-                .AsNoTracking()
-                .AsQueryable();
+        var scopedBase = SuperAdminInboxQuery(currentUserId).AsNoTracking();
+        var query = scopedBase;
 
         switch (normalizedStatus)
         {
             case "unread":
-
-                query = query.Where(x =>
-                    !x.IsRead);
-
+                query = query.Where(x => !x.IsRead);
                 break;
 
             case "read":
-
-                query = query.Where(x =>
-                    x.IsRead);
-
+                query = query.Where(x => x.IsRead);
                 break;
 
             case "sent":
-
-                query = query.Where(x =>
-                    x.IsSent);
-
+                query = query.Where(x => x.IsSent);
                 break;
         }
 
-        var total =
-            await query.CountAsync();
+        var total = await query.CountAsync();
 
-        var notifications =
-            await query
-                .OrderByDescending(x =>
-                    x.CreatedAt)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .Select(x => new
+        var rawNotifications = await query
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(x => new
+            {
+                x.Id,
+                x.Category,
+                x.Title,
+                x.Message,
+                x.RecipientType,
+                x.BranchId,
+                BranchName = x.BranchId.HasValue
+                    ? _db.Branches.Where(b => b.Id == x.BranchId.Value).Select(b => b.Name).FirstOrDefault()
+                    : null,
+                x.UserId,
+                UserName = x.UserId.HasValue
+                    ? _db.Users.Where(u => u.Id == x.UserId.Value).Select(u => u.Name).FirstOrDefault()
+                    : null,
+                SenderName = x.SenderLabel ?? (x.CreatedByUserId > 0
+                    ? _db.Users.Where(u => u.Id == x.CreatedByUserId).Select(u => u.Name).FirstOrDefault()
+                    : "System"),
+                x.SubscriptionRequestId,
+                x.IsRead,
+                x.IsSent,
+                x.CreatedAt,
+                x.ReadAt
+            })
+            .ToListAsync();
+
+        var subIds = rawNotifications
+            .Where(n => n.SubscriptionRequestId.HasValue)
+            .Select(n => n.SubscriptionRequestId!.Value)
+            .Distinct()
+            .ToList();
+
+        var subLookup = subIds.Count == 0
+            ? new Dictionary<int, PharmacySubscriptionRequest>()
+            : await _db.PharmacySubscriptionRequests.AsNoTracking()
+                .Where(r => subIds.Contains(r.Id))
+                .ToDictionaryAsync(r => r.Id);
+
+        var notifications = rawNotifications.Select(x =>
+        {
+            object? subscription = null;
+            if (x.SubscriptionRequestId.HasValue && subLookup.TryGetValue(x.SubscriptionRequestId.Value, out var req))
+            {
+                subscription = new
                 {
-                    x.Id,
+                    id = req.Id,
+                    pharmacyName = req.PharmacyName,
+                    planName = req.PlanName,
+                    billingCycle = req.BillingIntervalMonths == 12 ? "annual" : "monthly",
+                    quotedAmountPaise = req.QuotedAmountPaise,
+                    paidAmount = req.PaidAmountPaise.HasValue ? req.PaidAmountPaise.Value / 100m : (decimal?)null,
+                    currency = req.PaymentCurrency ?? "INR",
+                    status = req.Status,
+                    paymentStatus = req.ProviderPaymentStatus ?? (req.Status == "Paid" ? "Captured" : req.Status),
+                    paidAt = req.PaidAt.HasValue ? DateTime.SpecifyKind(req.PaidAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+                    payment = new
+                    {
+                        provider = req.PaymentProvider,
+                        environment = req.PaymentEnvironment,
+                        orderId = req.PaymentReference,
+                        paymentId = req.GatewayPaymentId,
+                        method = req.PaymentMethod
+                    }
+                };
+            }
 
-                    x.Title,
+            return new
+            {
+                x.Id,
+                Category = x.Category ?? "general",
+                x.Title,
+                x.Message,
+                x.RecipientType,
+                x.BranchId,
+                x.BranchName,
+                x.UserId,
+                x.UserName,
+                SenderName = x.SenderName ?? "System",
+                x.SubscriptionRequestId,
+                Subscription = subscription,
+                x.IsRead,
+                x.IsSent,
+                CreatedAt = DateTime.SpecifyKind(x.CreatedAt, DateTimeKind.Utc),
+                ReadAt = x.ReadAt.HasValue ? DateTime.SpecifyKind(x.ReadAt.Value, DateTimeKind.Utc) : (DateTime?)null
+            };
+        }).ToList();
 
-                    x.Message,
-
-                    x.RecipientType,
-
-                    // Standalone PMS: restrict audit queries to pharmacy-owned identifiers
-                    // and do not join external tenant tables.
-                    x.BranchId,
-
-                    BranchName =
-                        x.BranchId.HasValue
-                            ? _db.Branches
-                                .Where(b =>
-                                    b.Id ==
-                                    x.BranchId.Value)
-                                .Select(b =>
-                                    b.Name)
-                                .FirstOrDefault()
-                            : null,
-
-                    x.UserId,
-
-                    UserName =
-                        x.UserId.HasValue
-                            ? _db.Users
-                                .Where(u =>
-                                    u.Id ==
-                                    x.UserId.Value)
-                                .Select(u =>
-                                    u.Name)
-                                .FirstOrDefault()
-                            : null,
-
-                    x.IsRead,
-
-                    x.IsSent,
-
-                    x.CreatedAt,
-
-                    x.ReadAt
-                })
-                .ToListAsync();
-
-        var allCount =
-            await _db.PharmacyNotifications
-                .CountAsync();
-
-        var unreadCount =
-            await _db.PharmacyNotifications
-                .CountAsync(x =>
-                    !x.IsRead);
-
-        var readCount =
-            await _db.PharmacyNotifications
-                .CountAsync(x =>
-                    x.IsRead);
-
-        var sentCount =
-            await _db.PharmacyNotifications
-                .CountAsync(x =>
-                    x.IsSent);
+        var allCount = await scopedBase.CountAsync();
+        var unreadCount = await scopedBase.CountAsync(x => !x.IsRead);
+        var readCount = await scopedBase.CountAsync(x => x.IsRead);
+        var sentCount = await scopedBase.CountAsync(x => x.IsSent);
 
         return Ok(new
         {
@@ -1763,8 +1781,12 @@ public class PharmacySuperAdminController : ControllerBase
     public async Task<IActionResult> MarkNotificationRead(
         int id)
     {
+        var currentUserId = CurrentUserId();
+        if (currentUserId <= 0)
+            return Unauthorized();
+
         var notification =
-            await _db.PharmacyNotifications
+            await SuperAdminInboxQuery(currentUserId)
                 .FirstOrDefaultAsync(x =>
                     x.Id == id);
 
@@ -1818,8 +1840,12 @@ public class PharmacySuperAdminController : ControllerBase
     [HttpPatch("notifications/mark-all-read")]
     public async Task<IActionResult> MarkAllNotificationsRead()
     {
+        var currentUserId = CurrentUserId();
+        if (currentUserId <= 0)
+            return Unauthorized();
+
         var unreadNotifications =
-            await _db.PharmacyNotifications
+            await SuperAdminInboxQuery(currentUserId)
                 .Where(x =>
                     !x.IsRead)
                 .ToListAsync();
@@ -1875,8 +1901,12 @@ public class PharmacySuperAdminController : ControllerBase
     public async Task<IActionResult> DeleteNotification(
         int id)
     {
+        var currentUserId = CurrentUserId();
+        if (currentUserId <= 0)
+            return Unauthorized();
+
         var notification =
-            await _db.PharmacyNotifications
+            await SuperAdminInboxQuery(currentUserId)
                 .FirstOrDefaultAsync(x =>
                     x.Id == id);
 
@@ -2292,20 +2322,27 @@ public class PharmacySuperAdminController : ControllerBase
     public async Task<IActionResult> PharmacyWiseRevenueReport(
         [FromQuery] DateTime? startDate,
         [FromQuery] DateTime? endDate,
-        [FromQuery] int? pharmacyId)
+        [FromQuery] int? pharmacyId,
+        CancellationToken ct = default)
     {
-        var today = DateTime.UtcNow.Date;
-        var from = (startDate ?? new DateTime(today.Year, today.Month, 1)).Date;
-        var through = (endDate ?? today).Date;
+        Response.Headers["Cache-Control"] = "no-store, private";
+        var tz = PharmacyReportQueryHelper.ResolveTimeZone();
+        var todayLocal = PharmacyReportQueryHelper.TodayInTimeZone(tz);
+        var from = (startDate ?? new DateTime(todayLocal.Year, todayLocal.Month, 1)).Date;
+        var through = (endDate ?? todayLocal).Date;
         if (through < from)
             return BadRequest(new { success = false, message = "End date must be on or after start date." });
+        if ((through - from).TotalDays > 366)
+            return BadRequest(new { success = false, message = "Date range cannot exceed 366 days." });
 
-        var exclusiveEnd = through.AddDays(1);
+        var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, through, tz);
 
         var pharmaciesQuery = _db.Pharmacies.AsNoTracking();
         if (pharmacyId.HasValue)
         {
-            if (!await pharmaciesQuery.AnyAsync(p => p.Id == pharmacyId.Value))
+            if (pharmacyId.Value <= 0)
+                return BadRequest(new { success = false, message = "pharmacyId must be positive." });
+            if (!await pharmaciesQuery.AnyAsync(p => p.Id == pharmacyId.Value, ct))
                 return NotFound(new { success = false, message = "Pharmacy not found." });
             pharmaciesQuery = pharmaciesQuery.Where(p => p.Id == pharmacyId.Value);
         }
@@ -2313,13 +2350,13 @@ public class PharmacySuperAdminController : ControllerBase
         var pharmacies = await pharmaciesQuery
             .OrderBy(p => p.Name)
             .Select(p => new { PharmacyId = p.Id, PharmacyName = p.Name, IsActive = p.IsActive })
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var pharmacyIds = pharmacies.Select(p => p.PharmacyId).ToList();
 
         var billTotals = await _db.PharmacyBills.AsNoTracking()
             .Where(b => pharmacyIds.Contains(b.PharmacyId)
-                        && b.BillDate >= from && b.BillDate < exclusiveEnd
+                        && b.BillDate >= startUtc && b.BillDate < exclusiveEndUtc
                         && b.PaymentStatus == "Paid")
             .GroupBy(b => b.PharmacyId)
             .Select(g => new
@@ -2331,12 +2368,12 @@ public class PharmacySuperAdminController : ControllerBase
                 PaidBillCount = g.Count(),
                 LastBillDate = g.Max(b => (DateTime?)b.BillDate)
             })
-            .ToListAsync();
+            .ToListAsync(ct);
         var billsByPharmacy = billTotals.ToDictionary(x => x.PharmacyId);
 
         var purchaseTotals = await _db.PurchaseOrderItems.AsNoTracking()
             .Where(i => pharmacyIds.Contains(i.PurchaseOrder.PharmacyId)
-                        && i.PurchaseOrder.OrderDate >= from && i.PurchaseOrder.OrderDate < exclusiveEnd
+                        && i.PurchaseOrder.OrderDate >= startUtc && i.PurchaseOrder.OrderDate < exclusiveEndUtc
                         && i.PurchaseOrder.Status != "Cancelled")
             .GroupBy(i => i.PurchaseOrder.PharmacyId)
             .Select(g => new
@@ -2344,15 +2381,15 @@ public class PharmacySuperAdminController : ControllerBase
                 PharmacyId = g.Key,
                 Purchases = g.Sum(i => (i.ReceivedQuantity > 0 ? i.ReceivedQuantity : i.OrderedQuantity) * i.UnitCost)
             })
-            .ToListAsync();
+            .ToListAsync(ct);
         var purchasesByPharmacy = purchaseTotals.ToDictionary(x => x.PharmacyId);
 
         var prescriptionCounts = await _db.Prescriptions.AsNoTracking()
             .Where(pr => pharmacyIds.Contains(pr.PharmacyId)
-                         && pr.PrescriptionDate >= from && pr.PrescriptionDate < exclusiveEnd)
+                         && pr.PrescriptionDate >= startUtc && pr.PrescriptionDate < exclusiveEndUtc)
             .GroupBy(pr => pr.PharmacyId)
             .Select(g => new { PharmacyId = g.Key, Count = g.Count() })
-            .ToListAsync();
+            .ToListAsync(ct);
         var prescriptionsByPharmacy = prescriptionCounts.ToDictionary(x => x.PharmacyId, x => x.Count);
 
         var admins = await _db.Users.AsNoTracking()
@@ -2362,7 +2399,7 @@ public class PharmacySuperAdminController : ControllerBase
             .OrderByDescending(u => u.IsActive)
             .ThenBy(u => u.Id)
             .Select(u => new { PharmacyId = u.PharmacyId!.Value, AdminId = u.Id, AdminName = u.Name ?? u.Email ?? "Admin" })
-            .ToListAsync();
+            .ToListAsync(ct);
         var adminByPharmacy = admins
             .GroupBy(a => a.PharmacyId)
             .ToDictionary(g => g.Key, g => g.First());
@@ -2372,7 +2409,7 @@ public class PharmacySuperAdminController : ControllerBase
             .OrderByDescending(b => b.IsActive)
             .ThenBy(b => b.Id)
             .Select(b => new { PharmacyId = b.PharmacyId!.Value, b.Name })
-            .ToListAsync();
+            .ToListAsync(ct);
         var branchByPharmacy = branchNames
             .GroupBy(b => b.PharmacyId)
             .ToDictionary(g => g.Key, g => g.First().Name);
@@ -2389,12 +2426,18 @@ public class PharmacySuperAdminController : ControllerBase
 
             var revenue = bill?.Revenue ?? 0m;
             var paidBillCount = bill?.PaidBillCount ?? 0;
-            var performance = maxRevenue > 0m
+            double? performance = maxRevenue > 0m
                 ? Math.Round((double)(revenue / maxRevenue * 100m), 1)
-                : 0.0;
+                : null;
+            decimal? averagePaidBillValue = paidBillCount > 0
+                ? Math.Round(revenue / paidBillCount, 2)
+                : null;
             var status = !p.IsActive
                 ? "Cancelled"
                 : (paidBillCount > 0 || (purchase?.Purchases ?? 0m) > 0m ? "Completed" : "Pending");
+            var lastDateLocal = bill?.LastBillDate is DateTime lastUtc
+                ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(lastUtc, DateTimeKind.Utc), tz).Date
+                : through;
 
             return new
             {
@@ -2411,17 +2454,23 @@ public class PharmacySuperAdminController : ControllerBase
                 Revenue = revenue,
                 TotalRevenue = revenue,
                 PaidBillCount = paidBillCount,
+                AveragePaidBillValue = averagePaidBillValue,
                 BranchPerformance = performance,
                 Status = status,
-                Date = (bill?.LastBillDate ?? through).ToString("yyyy-MM-dd")
+                Date = lastDateLocal.ToString("yyyy-MM-dd")
             };
         }).ToList();
 
         return Ok(new
         {
             success = true,
-            startDate = from,
-            endDate = through,
+            startDate = from.ToString("yyyy-MM-dd"),
+            endDate = through.ToString("yyyy-MM-dd"),
+            generatedAt = DateTime.UtcNow,
+            timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
+            currency = "INR",
+            scope = "pharmacy",
+            revenueBasis = "Paid pharmacy bills by bill date in Asia/Kolkata (gross billed revenue including GST; refunds not netted)",
             summary = new
             {
                 totalRevenue = rows.Sum(x => x.Revenue),

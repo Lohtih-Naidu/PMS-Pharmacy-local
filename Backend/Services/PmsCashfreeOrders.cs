@@ -20,6 +20,58 @@ public static class PmsCashfreeOrders
 
     public sealed record Qr(string PaymentId, string Image);
 
+    public sealed record ConfirmedPayment(
+        string PaymentId,
+        decimal Amount,
+        string Currency,
+        string? Method,
+        DateTimeOffset? PaidAt);
+
+    public static async Task<ConfirmedPayment?> FindSuccessfulPaymentAsync(
+        HttpClient client,
+        string orderId,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var response = await client.GetAsync($"orders/{Uri.EscapeDataString(orderId)}/payments", ct);
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var status = item.TryGetProperty("payment_status", out var st) ? st.GetString() : null;
+                if (!string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var paymentId = item.TryGetProperty("cf_payment_id", out var pid)
+                    ? (pid.ValueKind == JsonValueKind.Number ? pid.GetRawText() : pid.GetString())
+                    : null;
+                if (string.IsNullOrWhiteSpace(paymentId))
+                    continue;
+
+                var amount = item.TryGetProperty("payment_amount", out var amt) && amt.TryGetDecimal(out var d) ? d : 0m;
+                var currency = item.TryGetProperty("payment_currency", out var cur) ? (cur.GetString() ?? "INR") : "INR";
+                var method = item.TryGetProperty("payment_group", out var grp) ? grp.GetString() : null;
+                DateTimeOffset? paidAt = item.TryGetProperty("payment_time", out var pt) && pt.ValueKind == JsonValueKind.String &&
+                    DateTimeOffset.TryParse(pt.GetString(), out var dto)
+                    ? dto
+                    : null;
+
+                return new ConfirmedPayment(paymentId, amount, currency, method, paidAt);
+            }
+        }
+        catch
+        {
+            // Fall back to order-level snapshot if /payments is unavailable.
+        }
+        return null;
+    }
+
     public static async Task<Order?> FindAsync(HttpClient client, string id, CancellationToken ct)
     {
         using var response = await client.GetAsync($"orders/{Uri.EscapeDataString(id)}", ct);
@@ -99,5 +151,17 @@ public static class PmsCashfreeOrders
         var data = root.GetProperty("data");
         return data.GetProperty("payment").GetProperty("payment_status").GetString() == "SUCCESS"
             ? data.GetProperty("order").GetProperty("order_id").GetString() : null;
+    }
+
+    public static string? ReadOrderWebhookReference(JsonElement root)
+    {
+        var type = root.GetProperty("type").GetString();
+        if (type is not ("PAYMENT_SUCCESS_WEBHOOK" or "PAYMENT_FAILED_WEBHOOK" or "PAYMENT_USER_DROPPED_WEBHOOK"))
+            return null;
+        var data = root.GetProperty("data");
+        if (type == "PAYMENT_SUCCESS_WEBHOOK" &&
+            data.GetProperty("payment").GetProperty("payment_status").GetString() != "SUCCESS")
+            return null;
+        return data.GetProperty("order").GetProperty("order_id").GetString();
     }
 }

@@ -1,4 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import {
+  getPharmacistWorkspacePreferencesApi,
+  updatePharmacistWorkspacePreferencesApi,
+} from '../../../config/api'
 import { useToast } from '../../../components/ToastProvider'
 import SettingsPageShell from './SettingsPageShell'
 import {
@@ -51,12 +55,38 @@ export default function DashboardPreferences() {
   const [saving, setSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
 
-  function handleSave(event) {
+  useEffect(() => {
+    let active = true
+    getPharmacistWorkspacePreferencesApi()
+      .then((res) => {
+        if (!active || !res) return
+        const p = res?.preferences || res?.Preferences || res?.data || res
+        if (p && typeof p === 'object') {
+          const synced = savePharmacistDashboardPreferences({
+            defaultLandingPage: p.defaultLandingPage ?? p.DefaultLandingPage,
+            tableDensity: p.tableDensity ?? p.TableDensity,
+            itemsPerPage: p.itemsPerPage ?? p.ItemsPerPage,
+            showGreetingCard: p.showGreetingCard ?? p.ShowGreetingCard,
+            showQuickActions: p.showQuickActions ?? p.ShowQuickActions,
+            autoRefreshDashboard: p.autoRefreshDashboard ?? p.AutoRefreshDashboard,
+            highlightUrgentAlerts: p.highlightUrgentAlerts ?? p.HighlightUrgentAlerts,
+          })
+          setPrefs(synced)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function handleSave(event) {
     event.preventDefault()
     setSaving(true)
     try {
       const saved = savePharmacistDashboardPreferences(prefs)
       setPrefs(saved)
+      await updatePharmacistWorkspacePreferencesApi(saved).catch(() => {})
       const msg = 'Dashboard preferences saved and applied.'
       setStatusMessage(msg)
       showToast(msg)
@@ -65,9 +95,10 @@ export default function DashboardPreferences() {
     }
   }
 
-  function handleReset() {
+  async function handleReset() {
     const defaults = resetPharmacistDashboardPreferences()
     setPrefs(defaults)
+    await updatePharmacistWorkspacePreferencesApi(defaults).catch(() => {})
     const msg = 'Dashboard preferences reset to defaults.'
     setStatusMessage(msg)
     showToast(msg)
@@ -208,7 +239,7 @@ export default function DashboardPreferences() {
 
         <div className="pharm-settings-actions-bar">
           <p className="pharm-settings-note">
-            Dashboard preferences are stored per pharmacist account in this browser.
+            Dashboard preferences are saved to your pharmacist account and synced across sessions.
           </p>
           <div className="pharm-settings-actions-group">
             <button

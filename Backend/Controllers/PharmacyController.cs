@@ -958,12 +958,16 @@ public class PharmacyController : PharmacyApiControllerBase
             });
         }
 
+        Response.Headers["Cache-Control"] = "no-store, private";
         return Ok(new
         {
             success = true,
+            generatedAt = DateTime.UtcNow,
             currency = "INR",
             range = normalizedRange,
             timezone = tzId,
+            scope = branchId.HasValue || User.IsInRole("Pharmacist") ? "branch" : "pharmacy",
+            revenueBasis = "Paid bills minus confirmed payment refunds in selected timezone",
             refundsDeducted = true,
             totalSales = Math.Round(totalSales, 2),
             transactionCount = totalTransactions,

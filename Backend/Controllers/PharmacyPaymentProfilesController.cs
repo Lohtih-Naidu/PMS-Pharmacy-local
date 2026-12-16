@@ -16,7 +16,10 @@ namespace AuthDemo.Controllers;
 [Authorize(Roles = "PharmacyAdmin,PharmacySuperAdmin,Pharmacist")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class PharmacyPaymentProfilesController(
-    AppDbContext db, PharmacyWorkflowAccess access, PmsCashfreeSupport cashfree) : ControllerBase
+    AppDbContext db,
+    PharmacyWorkflowAccess access,
+    PmsCashfreeSupport cashfree,
+    PharmacySubscriptionCashfree subscriptionGateway) : ControllerBase
 {
     private const int PlatformScope = 0;
 
@@ -103,44 +106,79 @@ public sealed class PharmacyPaymentProfilesController(
         var appId = request.CashfreeAppId.Trim();
         if (appId.Length == 0 || appId.Any(char.IsWhiteSpace))
             return BadRequest(new { message = "A valid Cashfree App ID is required." });
+
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var profile = await Edit(PlatformScope, ct);
-        var credentialsRotating = profile.PlatformAppId != appId || profile.PlatformEnvironment != request.Environment;
-        if (!string.IsNullOrWhiteSpace(request.CashfreeSecretKey) && profile.EncryptedPlatformSecret != null)
-        {
-            try
-            {
-                credentialsRotating |= !string.Equals(cashfree.Decrypt(profile.EncryptedPlatformSecret),
-                    request.CashfreeSecretKey.Trim(), StringComparison.Ordinal);
-            }
-            catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
-            {
-                credentialsRotating = true;
-            }
-        }
-        if (credentialsRotating && await db.PharmacySubscriptionRequests.AsNoTracking().AnyAsync(x =>
-                x.Status == "AwaitingPayment" && x.PaymentReference != null &&
-                x.PaymentReference.StartsWith(PharmacySubscriptionCashfree.ReferencePrefix), ct))
-            return Conflict(new { message = "Resolve pending subscription payments before rotating platform Cashfree credentials." });
+        var identityOrEnvChanged =
+            !string.Equals(profile.PlatformAppId, appId, StringComparison.Ordinal) ||
+            !string.Equals(profile.PlatformEnvironment, request.Environment, StringComparison.Ordinal);
+
         if (string.IsNullOrWhiteSpace(request.CashfreeSecretKey) &&
-            (profile.EncryptedPlatformSecret == null || profile.PlatformAppId != appId ||
-             profile.PlatformEnvironment != request.Environment))
+            (string.IsNullOrWhiteSpace(profile.EncryptedPlatformSecret) || identityOrEnvChanged))
+        {
             return BadRequest(new { message = "Supply the secret when setting or changing the platform account or environment." });
+        }
+
         if (request.BankDetails != null && UpdateBank(profile, request.BankDetails) is IActionResult error)
             return error;
-        try
+
+        var secretChanged = false;
+        if (!string.IsNullOrWhiteSpace(request.CashfreeSecretKey))
         {
-            if (!string.IsNullOrWhiteSpace(request.CashfreeSecretKey))
-                profile.EncryptedPlatformSecret = cashfree.Encrypt(request.CashfreeSecretKey.Trim());
+            var trimmedSecret = request.CashfreeSecretKey.Trim();
+            if (!string.IsNullOrWhiteSpace(profile.EncryptedPlatformSecret))
+            {
+                try
+                {
+                    secretChanged = !string.Equals(cashfree.Decrypt(profile.EncryptedPlatformSecret), trimmedSecret, StringComparison.Ordinal);
+                }
+                catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
+                {
+                    secretChanged = true;
+                }
+            }
+            else
+            {
+                secretChanged = true;
+            }
+
+            try
+            {
+                profile.EncryptedPlatformSecret = cashfree.Encrypt(trimmedSecret);
+            }
+            catch (InvalidOperationException)
+            {
+                return StatusCode(503, new { code = SubscriptionGatewayErrorCodes.DecryptionFailed, message = "The server encryption key is unavailable." });
+            }
         }
-        catch (InvalidOperationException)
-        {
-            return StatusCode(503, new { message = "The server encryption key is unavailable." });
-        }
+
+        var now = DateTime.UtcNow;
         profile.PlatformAppId = appId;
         profile.PlatformEnvironment = request.Environment;
-        profile.UpdatedAt = DateTime.UtcNow;
+        profile.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
+
+        if (identityOrEnvChanged || secretChanged || !profile.ActivePlatformCredentialVersionId.HasValue)
+        {
+            await db.PlatformCashfreeCredentialVersions
+                .Where(v => v.IsActive)
+                .ExecuteUpdateAsync(s => s.SetProperty(v => v.IsActive, false), ct);
+
+            var version = new PlatformCashfreeCredentialVersion
+            {
+                Environment = request.Environment,
+                AppId = appId,
+                EncryptedSecret = profile.EncryptedPlatformSecret!,
+                IsActive = true,
+                CreatedAt = now
+            };
+            db.PlatformCashfreeCredentialVersions.Add(version);
+            await db.SaveChangesAsync(ct);
+
+            profile.ActivePlatformCredentialVersionId = version.Id;
+            await db.SaveChangesAsync(ct);
+        }
+
         await tx.CommitAsync(ct);
         return Ok(new { data = DescribePlatform(profile) });
     }
@@ -150,23 +188,19 @@ public sealed class PharmacyPaymentProfilesController(
     public async Task<IActionResult> VerifyPlatform(CancellationToken ct)
     {
         if (!await IsActiveSuperAdmin(ct)) return Forbid();
-        var profile = await Find(PlatformScope, ct);
-        if (profile?.PlatformAppId == null || profile.EncryptedPlatformSecret == null || profile.PlatformEnvironment == null)
-            return Conflict(new { message = "Configure the platform Cashfree profile first." });
-        try
+        var result = await subscriptionGateway.VerifyActiveCredentialsAsync(ct);
+        if (!result.Verified)
+            return StatusCode(result.HttpStatusCode, new { code = result.ErrorCode, message = result.ErrorMessage });
+
+        return Ok(new
         {
-            using var client = cashfree.Client(profile.PlatformEnvironment, profile.PlatformAppId,
-                cashfree.Decrypt(profile.EncryptedPlatformSecret));
-            using var response = await client.GetAsync("orders/pms-connectivity-probe", ct);
-            if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound)
-                return StatusCode(502, new { message = "Cashfree did not verify access to the platform account." });
-            return Ok(new { data = new { environment = profile.PlatformEnvironment, apiAccessVerified = true } });
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or
-            CryptographicException or FormatException)
-        {
-            return StatusCode(503, new { message = "Platform merchant connectivity could not be verified." });
-        }
+            data = new
+            {
+                environment = result.Environment,
+                apiAccessVerified = true,
+                webhookUrlConfigured = result.WebhookUrlConfigured
+            }
+        });
     }
 
     private async Task<int?> PharmacyScope(int? branchId, string action, CancellationToken ct)
@@ -240,12 +274,32 @@ public sealed class PharmacyPaymentProfilesController(
         maskedAccountNumber = profile?.AccountLastFour is string suffix ? $"••••{suffix}" : null
     };
 
-    private static object DescribePlatform(PharmacyPaymentProfile? profile) => new
+    private object DescribePlatform(PharmacyPaymentProfile? profile)
     {
-        provider = "Cashfree",
-        cashfreeAppId = profile?.PlatformAppId,
-        environment = profile?.PlatformEnvironment,
-        credentialsConfigured = profile?.EncryptedPlatformSecret != null,
-        bankDetails = DescribeBank(profile)
-    };
+        var configured = false;
+        if (profile is not null &&
+            !string.IsNullOrWhiteSpace(profile.PlatformAppId) &&
+            profile.PlatformEnvironment is ("Test" or "Live") &&
+            !string.IsNullOrWhiteSpace(profile.EncryptedPlatformSecret))
+        {
+            try
+            {
+                _ = cashfree.Decrypt(profile.EncryptedPlatformSecret);
+                configured = true;
+            }
+            catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
+            {
+                configured = false;
+            }
+        }
+
+        return new
+        {
+            provider = "Cashfree",
+            cashfreeAppId = profile?.PlatformAppId,
+            environment = profile?.PlatformEnvironment,
+            credentialsConfigured = configured,
+            bankDetails = DescribeBank(profile)
+        };
+    }
 }

@@ -435,7 +435,7 @@
 
 .admin-permissions-save-btn {
   height: 40px;
-  min-width: 210px;
+  min-width: 100px;
   padding: 0 24px;
   border-radius: 8px;
   background: #16a34a;

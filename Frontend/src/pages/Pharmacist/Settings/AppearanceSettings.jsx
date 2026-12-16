@@ -1,4 +1,8 @@
 import { useEffect, useState } from 'react'
+import {
+  getPharmacistWorkspacePreferencesApi,
+  updatePharmacistWorkspacePreferencesApi,
+} from '../../../config/api'
 import { useToast } from '../../../components/ToastProvider'
 import {
   PMS_THEMES,
@@ -38,6 +42,26 @@ export default function AppearanceSettings() {
   const [customColor, setCustomColor] = useState(getStoredCustomColor)
 
   useEffect(() => {
+    let active = true
+    getPharmacistWorkspacePreferencesApi()
+      .then((res) => {
+        if (!active || !res) return
+        const p = res?.preferences || res?.Preferences || res?.data || res
+        if (p && typeof p === 'object') {
+          const mode = p.colorMode ?? p.ColorMode
+          const themeId = p.themeId ?? p.ThemeId
+          if (mode) {
+            setColorMode(mode)
+            saveColorModePreference(mode)
+          }
+          if (themeId) {
+            setSelectedTheme(themeId)
+            saveThemePreference(themeId)
+          }
+        }
+      })
+      .catch(() => {})
+
     function syncTheme() {
       setColorMode(getStoredColorMode())
       setSelectedTheme(getStoredTheme())
@@ -46,6 +70,7 @@ export default function AppearanceSettings() {
     window.addEventListener('pms:theme-changed', syncTheme)
     window.addEventListener('storage', syncTheme)
     return () => {
+      active = false
       window.removeEventListener('pms:theme-changed', syncTheme)
       window.removeEventListener('storage', syncTheme)
     }
@@ -78,6 +103,7 @@ export default function AppearanceSettings() {
   function handleSelectMode(mode) {
     setColorMode(mode)
     saveColorModePreference(mode)
+    updatePharmacistWorkspacePreferencesApi({ colorMode: mode }).catch(() => {})
     const label = COLOR_MODES.find((item) => item.id === mode)?.title || mode
     showToast(`Appearance mode updated to ${label}.`)
   }
@@ -85,6 +111,7 @@ export default function AppearanceSettings() {
   function handleSelectPalette(themeId) {
     setSelectedTheme(themeId)
     saveThemePreference(themeId)
+    updatePharmacistWorkspacePreferencesApi({ themeId }).catch(() => {})
     const themeName = PMS_THEMES.find((item) => item.id === themeId)?.name || themeId
     showToast(`Theme palette updated to ${themeName}.`)
   }
@@ -94,6 +121,7 @@ export default function AppearanceSettings() {
     setSelectedTheme('teal')
     saveColorModePreference('light')
     saveThemePreference('teal')
+    updatePharmacistWorkspacePreferencesApi({ colorMode: 'light', themeId: 'teal' }).catch(() => {})
     showToast('Appearance reset to default Teal Breeze (Light Mode).')
   }
 

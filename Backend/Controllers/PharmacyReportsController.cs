@@ -1,5 +1,6 @@
 using AuthDemo.Data;
 using AuthDemo.Helpers;
+using AuthDemo.Services;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -67,6 +68,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
         [FromQuery] int? branchId = null,
         CancellationToken cancellationToken = default)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError = await CheckPermission("Dashboard", "View");
         if (permissionError != null) return permissionError;
 
@@ -189,7 +191,15 @@ public class PharmacyReportsController : PharmacyApiControllerBase
 
         return Ok(new
         {
-            success = true, pharmacyId, branchId, range,
+            success = true,
+            generatedAt = DateTime.UtcNow,
+            timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
+            currency = "INR",
+            scope = internalBranchId.HasValue ? "branch" : "pharmacy",
+            revenueBasis = "Paid pharmacy bills by bill date",
+            pharmacyId,
+            branchId,
+            range,
             availableBranches = branches,
             todaySales, periodSales, salesChange,
             lowStock, lowStockChange = (int?)null,
@@ -214,8 +224,10 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     [HttpGet("reports/sales")]
     public async Task<IActionResult> Sales(
         [FromQuery] DateTime from,
-        [FromQuery] DateTime to)
+        [FromQuery] DateTime to,
+        CancellationToken ct = default)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -234,8 +246,8 @@ public class PharmacyReportsController : PharmacyApiControllerBase
             });
         }
 
-        var endDate =
-            to.Date.AddDays(1);
+        var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, to);
+        var publicBranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, PharmacyId, BranchId);
 
         var items =
             await _db.PharmacyBills
@@ -243,8 +255,9 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 .Where(x =>
                     x.PharmacyId == PharmacyId &&
                     x.BranchId == BranchId &&
-                    x.BillDate >= from &&
-                    x.BillDate < endDate)
+                    x.PaymentStatus != "Cancelled" &&
+                    x.BillDate >= startUtc &&
+                    x.BillDate < exclusiveEndUtc)
                 .GroupBy(x =>
                     x.BillDate.Date)
                 .Select(g => new
@@ -273,13 +286,22 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 })
                 .OrderBy(x =>
                     x.Date)
-                .ToListAsync();
+                .ToListAsync(ct);
 
         return Ok(new
         {
             Success = true,
+            GeneratedAt = DateTime.UtcNow,
+            Timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
+            Scope = "branch",
+            PharmacyId,
+            BranchId = publicBranchId,
+            RevenueBasis = "Non-cancelled billed sales in assigned branch (Asia/Kolkata)",
             From = from.Date,
             To = to.Date,
+            Total = items.Count,
+            ReturnedCount = items.Count,
+            IsTruncated = false,
             Items = items
         });
     }
@@ -373,8 +395,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
             });
         }
 
-        var endDate =
-            to.Date.AddDays(1);
+        var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, to);
 
         var items =
             await _db.StockTransactions
@@ -382,8 +403,8 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 .Where(x =>
                     x.PharmacyId == PharmacyId &&
                     x.BranchId == BranchId &&
-                    x.TransactionDate >= from &&
-                    x.TransactionDate < endDate)
+                    x.TransactionDate >= startUtc &&
+                    x.TransactionDate < exclusiveEndUtc)
                 .GroupBy(x => new
                 {
                     x.MedicineId,
@@ -437,8 +458,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 1,
                 365);
 
-        var today =
-            DateTime.UtcNow.Date;
+        var today = PharmacyReportQueryHelper.TodayInTimeZone();
 
         var until =
             today.AddDays(days);
@@ -452,6 +472,8 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                     x.Inventory.BranchId ==
                     BranchId &&
                     x.RemainingQuantity > 0 &&
+                    !x.IsQuarantined &&
+                    !x.IsRecalled &&
                     x.ExpiryDate <= until)
                 .Select(x => new
                 {
@@ -496,8 +518,10 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     [HttpGet("reports/purchases")]
     public async Task<IActionResult> Purchases(
         [FromQuery] DateTime from,
-        [FromQuery] DateTime to)
+        [FromQuery] DateTime to,
+        CancellationToken ct = default)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -516,8 +540,7 @@ public class PharmacyReportsController : PharmacyApiControllerBase
             });
         }
 
-        var endDate =
-            to.Date.AddDays(1);
+        var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, to);
 
         var items =
             await _db.PurchaseOrders
@@ -525,8 +548,9 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 .Where(x =>
                     x.PharmacyId == PharmacyId &&
                     x.BranchId == BranchId &&
-                    x.OrderDate >= from &&
-                    x.OrderDate < endDate)
+                    x.Status != "Cancelled" &&
+                    x.OrderDate >= startUtc &&
+                    x.OrderDate < exclusiveEndUtc)
                 .Select(x => new
                 {
                     x.Id,
@@ -547,13 +571,19 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 })
                 .OrderByDescending(x =>
                     x.OrderDate)
-                .ToListAsync();
+                .ToListAsync(ct);
 
         return Ok(new
         {
             Success = true,
+            GeneratedAt = DateTime.UtcNow,
+            Timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
+            Scope = "branch",
             From = from.Date,
             To = to.Date,
+            Total = items.Count,
+            ReturnedCount = items.Count,
+            IsTruncated = false,
             Items = items
         });
     }
@@ -569,8 +599,10 @@ public class PharmacyReportsController : PharmacyApiControllerBase
     public async Task<IActionResult> TopSelling(
         [FromQuery] DateTime from,
         [FromQuery] DateTime to,
-        [FromQuery] int take = 20)
+        [FromQuery] int take = 20,
+        CancellationToken ct = default)
     {
+        Response.Headers["Cache-Control"] = "no-store, private";
         var permissionError =
             await CheckPermission(
                 "Reports",
@@ -589,14 +621,16 @@ public class PharmacyReportsController : PharmacyApiControllerBase
             });
         }
 
+        if (take <= 0)
+            return BadRequest(new { Success = false, Message = "take must be a positive integer." });
+
         take =
             Math.Clamp(
                 take,
                 1,
                 100);
 
-        var endDate =
-            to.Date.AddDays(1);
+        var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, to);
 
         var items =
             await _db.PharmacyBillItems
@@ -606,10 +640,11 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                     PharmacyId &&
                     x.PharmacyBill.BranchId ==
                     BranchId &&
+                    x.PharmacyBill.PaymentStatus != "Cancelled" &&
                     x.PharmacyBill.BillDate >=
-                    from &&
+                    startUtc &&
                     x.PharmacyBill.BillDate <
-                    endDate)
+                    exclusiveEndUtc)
                 .GroupBy(x => new
                 {
                     x.MedicineId,
@@ -632,13 +667,19 @@ public class PharmacyReportsController : PharmacyApiControllerBase
                 .OrderByDescending(x =>
                     x.Quantity)
                 .Take(take)
-                .ToListAsync();
+                .ToListAsync(ct);
 
         return Ok(new
         {
             Success = true,
+            GeneratedAt = DateTime.UtcNow,
+            Timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
+            Scope = "branch",
             From = from.Date,
             To = to.Date,
+            Total = items.Count,
+            ReturnedCount = items.Count,
+            IsTruncated = false,
             Items = items
         });
     }
@@ -890,34 +931,41 @@ public class PharmacyReportsController : PharmacyApiControllerBase
 
         if (from.HasValue)
         {
-            query =
-                query.Where(x =>
-                    x.Timestamp >=
-                    from.Value);
+            var (startUtc, _) = PharmacyReportQueryHelper.ToUtcRange(from.Value, from.Value);
+            query = query.Where(x => x.Timestamp >= startUtc);
         }
 
         if (to.HasValue)
         {
-            var endDate =
-                to.Value.Date.AddDays(1);
-
-            query =
-                query.Where(x =>
-                    x.Timestamp <
-                    endDate);
+            var (_, endUtc) = PharmacyReportQueryHelper.ToUtcRange(to.Value, to.Value);
+            query = query.Where(x => x.Timestamp < endUtc);
         }
 
+        var total = await query.CountAsync();
         var items =
             await query
                 .OrderByDescending(x =>
                     x.Timestamp)
                 .Take(1000)
+                .Select(x => new
+                {
+                    x.Id,
+                    x.UserId,
+                    x.UserName,
+                    x.Action,
+                    EntityName = x.Role,
+                    Details = x.SystemAction ?? x.Action,
+                    x.IpAddress,
+                    Timestamp = DateTime.SpecifyKind(x.Timestamp, DateTimeKind.Utc)
+                })
                 .ToListAsync();
 
         return Ok(new
         {
             Success = true,
-            Total = items.Count,
+            Total = total,
+            ReturnedCount = items.Count,
+            IsTruncated = total > items.Count,
             Items = items
         });
     }

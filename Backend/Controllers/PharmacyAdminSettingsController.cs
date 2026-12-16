@@ -15,11 +15,16 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly IWebHostEnvironment _environment;
 
-    public PharmacyAdminSettingsController(AppDbContext db, PharmacyPermissionChecker permissionChecker)
+    public PharmacyAdminSettingsController(
+        AppDbContext db,
+        PharmacyPermissionChecker permissionChecker,
+        IWebHostEnvironment environment)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _environment = environment;
     }
 
     private async Task<IActionResult?> CheckSettingsPermission(string action, string module = "Settings")
@@ -143,6 +148,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
                 OrderTransferWarningsEnabled = setting?.OrderTransferWarningsEnabled ?? true,
                 PharmacyId = pharmacy.Id,
                 OperationMode = "Standalone",
+                billTemplate = DescribeBillTemplate(setting)
                 // Only standalone pharmacy settings are returned.
             }
         });
@@ -217,14 +223,137 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
         setting.LowStockNotificationsEnabled = dto.LowStockNotificationsEnabled;
         setting.ExpiryWarningAlertsEnabled = dto.ExpiryWarningAlertsEnabled;
         setting.OrderTransferWarningsEnabled = dto.OrderTransferWarningsEnabled;
+
+        if (dto.BillTemplate is not null)
+        {
+            var btError = ApplyBillTemplate(setting, dto.BillTemplate);
+            if (btError is not null)
+                return BadRequest(new { Success = false, Message = btError });
+        }
+
         setting.UpdatedAt = DateTime.UtcNow;
         setting.UpdatedByUserId = UserId;
 
         await _db.SaveChangesAsync(ct);
 
-        return Ok(new { Success = true, Message = "Pharmacy settings saved successfully." });
+        return Ok(new
+        {
+            Success = true,
+            Message = "Pharmacy settings saved successfully.",
+            billTemplate = DescribeBillTemplate(setting)
+        });
     }
 
+    [HttpPost("bill-template/logo")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    public async Task<IActionResult> UploadBillTemplateLogo(IFormFile file, CancellationToken ct)
+    {
+        var permissionError = await CheckSettingsPermission("Edit");
+        if (permissionError != null) return permissionError;
 
+        if (file == null || file.Length == 0 || file.Length > 2 * 1024 * 1024)
+            return BadRequest(new { Success = false, Message = "Upload a PNG or JPEG logo up to 2 MB." });
 
+        using var ms = new MemoryStream();
+        await file.CopyToAsync(ms, ct);
+        var bytes = ms.ToArray();
+
+        string? ext = null;
+        if (bytes.Length >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+            bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+        {
+            ext = ".png";
+        }
+        else if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        {
+            ext = ".jpg";
+        }
+
+        if (ext == null)
+            return BadRequest(new { Success = false, Message = "Only PNG and JPEG images are supported for bill logos." });
+
+        var dir = Path.Combine(_environment.ContentRootPath, "wwwroot", "uploads", "pharmacy-logos", PharmacyId.ToString());
+        Directory.CreateDirectory(dir);
+        var fileName = $"logo-{Guid.NewGuid():N}{ext}";
+        var fullPath = Path.Combine(dir, fileName);
+        await System.IO.File.WriteAllBytesAsync(fullPath, bytes, ct);
+
+        var logoUrl = $"/uploads/pharmacy-logos/{PharmacyId}/{fileName}";
+        return Ok(new { Success = true, logoUrl });
+    }
+
+    private static object DescribeBillTemplate(PharmacyBranchSetting? setting) => new
+    {
+        template = setting?.BillTemplateType is "compact" ? "compact" : "classic",
+        title = !string.IsNullOrWhiteSpace(setting?.BillTemplateTitle) ? setting.BillTemplateTitle : "Medicine Bill",
+        logoUrl = setting?.BillTemplateLogoUrl ?? "",
+        footer = !string.IsNullOrWhiteSpace(setting?.BillTemplateFooter) ? setting.BillTemplateFooter : "Thank you for choosing our pharmacy.",
+        terms = setting?.BillTemplateTerms ?? "",
+        showPatientContact = setting?.BillTemplateShowPatientContact ?? true,
+        showGender = setting?.BillTemplateShowGender ?? true,
+        showBatch = setting?.BillTemplateShowBatch ?? true,
+        showGst = setting?.BillTemplateShowGst ?? true,
+        revision = setting?.BillTemplateRevision ?? 1
+    };
+
+    private static string? ApplyBillTemplate(PharmacyBranchSetting setting, BillTemplateDto bt)
+    {
+        var template = (bt.Template ?? "classic").Trim().ToLowerInvariant();
+        if (template is not ("classic" or "compact"))
+            return "Bill template must be 'classic' or 'compact'.";
+
+        var title = (bt.Title ?? "Medicine Bill").Trim();
+        if (title.Length == 0 || title.Length > 80 || ContainsMarkup(title))
+            return "Bill title must be 1–80 plain-text characters.";
+
+        var footer = (bt.Footer ?? "Thank you for choosing our pharmacy.").Trim();
+        if (footer.Length > 200 || ContainsMarkup(footer))
+            return "Bill footer must be at most 200 plain-text characters.";
+
+        var terms = (bt.Terms ?? string.Empty).Trim();
+        if (terms.Length > 1000 || ContainsMarkup(terms))
+            return "Bill terms must be at most 1000 plain-text characters.";
+
+        var logoUrl = string.IsNullOrWhiteSpace(bt.LogoUrl) ? null : bt.LogoUrl.Trim();
+        if (logoUrl is not null)
+        {
+            if (logoUrl.Length > 500)
+                return "Logo URL is too long.";
+
+            var isControlledUpload = logoUrl.StartsWith($"/uploads/pharmacy-logos/{setting.PharmacyId}/", StringComparison.OrdinalIgnoreCase);
+            var isHttps = Uri.TryCreate(logoUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
+            if (!isControlledUpload && !isHttps)
+                return "Logo URL must be an HTTPS URL or an uploaded pharmacy logo.";
+        }
+
+        var changed =
+            setting.BillTemplateType != template ||
+            setting.BillTemplateTitle != title ||
+            setting.BillTemplateLogoUrl != logoUrl ||
+            setting.BillTemplateFooter != footer ||
+            setting.BillTemplateTerms != (terms.Length == 0 ? null : terms) ||
+            setting.BillTemplateShowPatientContact != bt.ShowPatientContact ||
+            setting.BillTemplateShowGender != bt.ShowGender ||
+            setting.BillTemplateShowBatch != bt.ShowBatch ||
+            setting.BillTemplateShowGst != bt.ShowGst;
+
+        setting.BillTemplateType = template;
+        setting.BillTemplateTitle = title;
+        setting.BillTemplateLogoUrl = logoUrl;
+        setting.BillTemplateFooter = footer;
+        setting.BillTemplateTerms = terms.Length == 0 ? null : terms;
+        setting.BillTemplateShowPatientContact = bt.ShowPatientContact;
+        setting.BillTemplateShowGender = bt.ShowGender;
+        setting.BillTemplateShowBatch = bt.ShowBatch;
+        setting.BillTemplateShowGst = bt.ShowGst;
+
+        if (changed)
+            setting.BillTemplateRevision = Math.Max(1, setting.BillTemplateRevision) + 1;
+
+        return null;
+    }
+
+    private static bool ContainsMarkup(string value) =>
+        value.Contains('<') || value.Contains('>');
 }

@@ -633,6 +633,17 @@ public record AssignPharmacyRoleDto(
 // PHARMACY ADMIN - SETTINGS SCREEN
 // ============================================================
 
+public record BillTemplateDto(
+    string? Template,
+    string? Title,
+    string? LogoUrl,
+    string? Footer,
+    string? Terms,
+    bool ShowPatientContact = true,
+    bool ShowGender = true,
+    bool ShowBatch = true,
+    bool ShowGst = true);
+
 public record PharmacyAdminSettingsDto(
     [Required] string PharmacyName,
     string? PhoneNumber,
@@ -656,7 +667,8 @@ public record PharmacyAdminSettingsDto(
     bool AutomaticReorderingEnabled,
     bool LowStockNotificationsEnabled,
     bool ExpiryWarningAlertsEnabled,
-    bool OrderTransferWarningsEnabled
+    bool OrderTransferWarningsEnabled,
+    BillTemplateDto? BillTemplate = null
 );
 
 

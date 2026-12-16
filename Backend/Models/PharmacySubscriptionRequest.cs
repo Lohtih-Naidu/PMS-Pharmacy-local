@@ -33,4 +33,13 @@ public sealed class PharmacySubscriptionRequest
     [MaxLength(100)] public string? RazorpayPaymentId { get; set; }
     public DateTime? PaidAt { get; set; }
     public int? GatewaySettingsId { get; set; }
+    public int? PlatformCredentialVersionId { get; set; }
+    public long? PaidAmountPaise { get; set; }
+    [MaxLength(10)] public string? PaymentCurrency { get; set; }
+    [MaxLength(100)] public string? GatewayPaymentId { get; set; }
+    [MaxLength(50)] public string? PaymentMethod { get; set; }
+    [MaxLength(32)] public string? PaymentProvider { get; set; }
+    [MaxLength(20)] public string? PaymentEnvironment { get; set; }
+    [MaxLength(32)] public string? ProviderPaymentStatus { get; set; }
+    [MaxLength(32)] public string? ReconciliationStatus { get; set; }
 }

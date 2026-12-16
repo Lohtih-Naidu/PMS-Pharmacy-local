@@ -963,7 +963,7 @@ function Users({ initialAdd = false }) {
                 <th>Phone</th>
                 <th>Pharmacy</th>
                 <th>Status</th>
-                <th>Actions</th>
+                <th style={{ width: '1%', whiteSpace: 'nowrap' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1011,7 +1011,7 @@ function Users({ initialAdd = false }) {
                       {getStatus(pharmacist)}
                     </button>
                   </td>
-                  <td className="pharmacist-actions">
+                  <td style={{ whiteSpace: 'nowrap' }}>
                     <RowActions itemName={getName(pharmacist)} isActive={isPharmacistActive(pharmacist)} onView={() => openView(pharmacist)} onEdit={() => openEdit(pharmacist)} onStatus={() => handleStatus(pharmacist)} onDelete={() => handleDelete(pharmacist)} statusDisabled={togglingId === getId(pharmacist)} />
                   </td>
                 </tr>

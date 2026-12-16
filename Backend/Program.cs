@@ -99,11 +99,13 @@ builder.Services.AddScoped<UserPermissionService>();
 builder.Services.AddScoped<PharmacyRefundService>();
 builder.Services.AddHostedService<PharmacyRefundWorker>();
 builder.Services.AddScoped<PharmacyWorkflowAccess>();
+builder.Services.AddScoped<PharmacyInvoiceFinalizationService>();
 builder.Services.AddScoped<PmsCashfreeSupport>();
 builder.Services.AddHttpClient("PmsCashfree", client => client.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddScoped<PharmacySubscriptionCashfree>();
 builder.Services.AddScoped<PharmacySubscriptionProvisioningService>();
 builder.Services.AddHostedService<PharmacySubscriptionEmailWorker>();
+builder.Services.AddHostedService<SubscriptionPurchaseNotificationWorker>();
 
 // =====================================================
 // CONTROLLERS

@@ -677,7 +677,7 @@ export default function RolesPermissions() {
                   <span>Saving Permissions...</span>
                 </>
               ) : (
-                'Save Module Permissions'
+                'Save'
               )}
             </button>
           </div>

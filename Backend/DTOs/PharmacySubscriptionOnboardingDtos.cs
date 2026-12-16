@@ -59,6 +59,13 @@ public sealed class PublicPharmacyCheckoutRequest : IValidatableObject
         {
             yield return new ValidationResult("ReturnUrl must be a valid HTTPS URL (or loopback HTTP for local development).", new[] { nameof(ReturnUrl) });
         }
+
+        var trimmedKey = (IdempotencyKey ?? "").Trim();
+        if (trimmedKey.Length < 8 || trimmedKey.Length > 64 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(trimmedKey, "^[A-Za-z0-9_-]+$"))
+        {
+            yield return new ValidationResult("IdempotencyKey must be 8-64 alphanumeric, hyphen, or underscore characters.", new[] { nameof(IdempotencyKey) });
+        }
     }
 }
 

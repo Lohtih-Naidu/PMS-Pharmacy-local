@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   FaCheckCircle,
@@ -8,13 +9,35 @@ import {
   FaUserShield,
 } from 'react-icons/fa'
 import ChangePasswordForm from '../../../components/ChangePasswordForm'
-import { clearApiCaches, logoutPharmacist, readStoredToken } from '../../../config/api'
+import { clearApiCaches, getPharmacistProfile, logoutPharmacist, readStoredToken } from '../../../config/api'
 import SettingsPageShell from './SettingsPageShell'
 import { getPharmacistProfileDetails } from './pharmacistSettingsStorage'
 
 export default function SecuritySettings() {
   const navigate = useNavigate()
-  const profile = getPharmacistProfileDetails()
+  const [profile, setProfile] = useState(getPharmacistProfileDetails)
+
+  useEffect(() => {
+    let active = true
+    getPharmacistProfile()
+      .then((res) => {
+        if (!active || !res) return
+        const p = res?.profile || res?.Profile || res?.data || res
+        if (p && typeof p === 'object') {
+          setProfile((prev) => ({
+            ...prev,
+            name: p.name ?? p.Name ?? prev.name,
+            email: p.email ?? p.Email ?? prev.email,
+            role: p.role ?? p.Role ?? prev.role,
+            assignedBranch: p.branchName ?? p.BranchName ?? prev.assignedBranch,
+          }))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
 
   function handleSignOut() {
     const token = readStoredToken('pharmacistToken')

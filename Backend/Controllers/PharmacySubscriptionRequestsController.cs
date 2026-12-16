@@ -22,6 +22,9 @@ public sealed class PharmacySubscriptionRequestsController(
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct, int page = 1, int pageSize = 20)
     {
+        if (!await IsActiveSuperAdminAsync(ct))
+            return Forbid();
+
         page = Math.Clamp(page, 1, 1_000_000);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var query = db.PharmacySubscriptionRequests.AsNoTracking();
@@ -35,8 +38,11 @@ public sealed class PharmacySubscriptionRequestsController(
                 x.PlanName,
                 x.QuotedAmountPaise,
                 QuotedAmountInr = x.QuotedAmountPaise / 100m,
-                Currency = "INR",
+                PaidAmountPaise = x.PaidAmountPaise,
+                PaidAmountInr = x.PaidAmountPaise.HasValue ? x.PaidAmountPaise.Value / 100m : (decimal?)null,
+                Currency = x.PaymentCurrency ?? "INR",
                 x.BillingIntervalMonths,
+                BillingCycle = x.BillingIntervalMonths == 12 ? "annual" : "monthly",
                 x.BranchLimit,
                 x.FullName,
                 x.PharmacyName,
@@ -45,10 +51,30 @@ public sealed class PharmacySubscriptionRequestsController(
                 x.City,
                 x.BranchCount,
                 x.Status,
-                x.CreatedAt,
-                x.PaidAt,
+                CreatedAt = DateTime.SpecifyKind(x.CreatedAt, DateTimeKind.Utc),
+                PaidAt = x.PaidAt.HasValue ? DateTime.SpecifyKind(x.PaidAt.Value, DateTimeKind.Utc) : (DateTime?)null,
                 x.PaymentReference,
-                x.CashfreePaymentLinkId,
+                OrderId = x.PaymentReference,
+                x.GatewayPaymentId,
+                x.PaymentMethod,
+                x.PaymentProvider,
+                x.PaymentEnvironment,
+                PaymentStatus = x.ProviderPaymentStatus ?? (x.Status == "Paid" ? "Captured" : x.Status),
+                x.ReconciliationStatus,
+                Payment = new
+                {
+                    Provider = x.PaymentProvider,
+                    Environment = x.PaymentEnvironment,
+                    OrderId = x.PaymentReference,
+                    PaymentId = x.GatewayPaymentId,
+                    Method = x.PaymentMethod,
+                    Status = x.ProviderPaymentStatus ?? (x.Status == "Paid" ? "Captured" : x.Status),
+                    AmountPaise = x.PaidAmountPaise,
+                    AmountInr = x.PaidAmountPaise.HasValue ? x.PaidAmountPaise.Value / 100m : (decimal?)null,
+                    Currency = x.PaymentCurrency ?? "INR",
+                    PaidAt = x.PaidAt.HasValue ? DateTime.SpecifyKind(x.PaidAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+                    x.ReconciliationStatus
+                },
                 x.PharmacyId,
                 x.AdminId,
                 x.ActivatedAt,
@@ -61,19 +87,144 @@ public sealed class PharmacySubscriptionRequestsController(
     [HttpGet("{id:int}")]
     public async Task<IActionResult> Get(int id, CancellationToken ct)
     {
+        if (!await IsActiveSuperAdminAsync(ct))
+            return Forbid();
+
         var request = await db.PharmacySubscriptionRequests.AsNoTracking()
             .Where(x => x.Id == id)
             .Select(x => new
             {
-                x.Id, x.PlanId, x.PlanName, x.QuotedAmountPaise, Currency = "INR",
-                x.BillingIntervalMonths, x.BranchLimit, x.FullName, x.PharmacyName, x.Email,
-                x.Phone, x.City, x.BranchCount, x.Message, x.Status, x.CreatedAt,
-                x.ReviewedAt, x.ReviewedByUserId, x.AdminId, x.PharmacyId, x.ActivatedAt,
-                x.ExpiresAt, x.InvitationExpiresAt, x.PaidAt, x.CashfreePaymentLinkId,
+                x.Id,
+                x.PlanId,
+                x.PlanName,
+                x.QuotedAmountPaise,
+                QuotedAmountInr = x.QuotedAmountPaise / 100m,
+                PaidAmountPaise = x.PaidAmountPaise,
+                PaidAmountInr = x.PaidAmountPaise.HasValue ? x.PaidAmountPaise.Value / 100m : (decimal?)null,
+                Currency = x.PaymentCurrency ?? "INR",
+                x.BillingIntervalMonths,
+                BillingCycle = x.BillingIntervalMonths == 12 ? "annual" : "monthly",
+                x.BranchLimit,
+                x.FullName,
+                x.PharmacyName,
+                x.Email,
+                x.Phone,
+                x.City,
+                x.BranchCount,
+                x.Message,
+                x.Status,
+                CreatedAt = DateTime.SpecifyKind(x.CreatedAt, DateTimeKind.Utc),
+                x.ReviewedAt,
+                x.ReviewedByUserId,
+                x.AdminId,
+                x.PharmacyId,
+                x.ActivatedAt,
+                x.ExpiresAt,
+                x.InvitationExpiresAt,
+                PaidAt = x.PaidAt.HasValue ? DateTime.SpecifyKind(x.PaidAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+                x.PaymentReference,
+                OrderId = x.PaymentReference,
+                x.GatewayPaymentId,
+                x.PaymentMethod,
+                x.PaymentProvider,
+                x.PaymentEnvironment,
+                PaymentStatus = x.ProviderPaymentStatus ?? (x.Status == "Paid" ? "Captured" : x.Status),
+                x.ReconciliationStatus,
+                Payment = new
+                {
+                    Provider = x.PaymentProvider,
+                    Environment = x.PaymentEnvironment,
+                    OrderId = x.PaymentReference,
+                    PaymentId = x.GatewayPaymentId,
+                    Method = x.PaymentMethod,
+                    Status = x.ProviderPaymentStatus ?? (x.Status == "Paid" ? "Captured" : x.Status),
+                    AmountPaise = x.PaidAmountPaise,
+                    AmountInr = x.PaidAmountPaise.HasValue ? x.PaidAmountPaise.Value / 100m : (decimal?)null,
+                    Currency = x.PaymentCurrency ?? "INR",
+                    PaidAt = x.PaidAt.HasValue ? DateTime.SpecifyKind(x.PaidAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+                    x.ReconciliationStatus
+                },
                 paymentRequired = x.Status == "Pending" || x.PaymentReference != null
             }).SingleOrDefaultAsync(ct);
         return request is null ? NotFound() : Ok(request);
     }
+
+    [HttpPost("backfill-purchase-events")]
+    public async Task<IActionResult> BackfillPurchaseEvents(CancellationToken ct, int batchSize = 50)
+    {
+        if (!await IsActiveSuperAdminAsync(ct))
+            return Forbid();
+
+        batchSize = Math.Clamp(batchSize, 1, 200);
+        var paidIdsWithOutbox = db.SubscriptionPurchaseEventOutboxes.AsNoTracking()
+            .Where(o => o.EventType == "SubscriptionPurchased")
+            .Select(o => o.SubscriptionRequestId);
+
+        var candidates = await db.PharmacySubscriptionRequests.AsNoTracking()
+            .Where(r => r.Status == "Paid" && !paidIdsWithOutbox.Contains(r.Id))
+            .OrderBy(r => r.Id)
+            .Take(batchSize)
+            .ToListAsync(ct);
+
+        int backfilled = 0;
+        int skippedUnverified = 0;
+
+        foreach (var req in candidates)
+        {
+            ConfirmedPaymentSnapshot? snapshot = null;
+            if (!string.IsNullOrWhiteSpace(req.PaymentReference) &&
+                req.PaymentReference.StartsWith(PharmacySubscriptionCashfree.ReferencePrefix, StringComparison.Ordinal))
+            {
+                try
+                {
+                    var verified = await gateway.FindOrderWithPaymentAsync(req, ct);
+                    if (verified.Order is null ||
+                        !verified.Order.Matches(req.PaymentReference, req.QuotedAmountPaise / 100m) ||
+                        !string.Equals(verified.Order.Status, "PAID", StringComparison.OrdinalIgnoreCase))
+                    {
+                        skippedUnverified++;
+                        continue;
+                    }
+
+                    snapshot = verified.Snapshot is not null
+                        ? verified.Snapshot with { ReconciliationStatus = "Backfilled" }
+                        : null;
+                }
+                catch
+                {
+                    skippedUnverified++;
+                    continue;
+                }
+            }
+            else if (req.PaidAt.HasValue)
+            {
+                snapshot = new ConfirmedPaymentSnapshot(
+                    ConfirmedPaymentId: req.GatewayPaymentId ?? req.PaymentReference ?? $"hist-{req.Id}",
+                    PaidAmountPaise: req.PaidAmountPaise ?? req.QuotedAmountPaise,
+                    Currency: req.PaymentCurrency ?? "INR",
+                    PaymentMethod: req.PaymentMethod,
+                    Provider: req.PaymentProvider ?? "Cashfree",
+                    Environment: req.PaymentEnvironment ?? "sandbox",
+                    PaidAt: req.PaidAt.Value,
+                    ReconciliationStatus: "Backfilled");
+            }
+            else
+            {
+                skippedUnverified++;
+                continue;
+            }
+
+            await provisioning.EnsurePurchaseEventForPaidRequestAsync(req.Id, snapshot, true, ct);
+            backfilled++;
+        }
+
+        return Ok(new { processed = candidates.Count, backfilled, skippedUnverified });
+    }
+
+    private async Task<bool> IsActiveSuperAdminAsync(CancellationToken ct) =>
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId) &&
+        await db.Users.AsNoTracking().AnyAsync(u =>
+            u.Id == userId && u.IsActive && u.AccountStatus == "Active" && u.Role == "PharmacySuperAdmin", ct);
 
     [HttpPost("{id:int}/approve")]
     public Task<IActionResult> Approve(int id, CancellationToken ct) => SendPaymentLink(id, ct);
@@ -172,42 +323,80 @@ public sealed class PharmacySubscriptionRequestsController(
     [HttpPost(PharmacySubscriptionCashfree.WebhookPath)]
     public async Task<IActionResult> PaymentWebhook(CancellationToken ct)
     {
-        if (!await gateway.IsOrderGatewayConfiguredAsync(ct))
-            return StatusCode(503);
+        var correlationId = HttpContext.TraceIdentifier;
+        var timestamp = Request.Headers["x-webhook-timestamp"].ToString();
+        var signature = Request.Headers["x-webhook-signature"].ToString();
 
         using var body = new MemoryStream();
         await Request.Body.CopyToAsync(body, ct);
         var raw = body.ToArray();
-        if (!await gateway.VerifyWebhookAsync(raw, Request.Headers["x-webhook-timestamp"].ToString(),
-            Request.Headers["x-webhook-signature"].ToString(), ct))
-        if (!await gateway.VerifyWebhookSignatureAsync(
-            raw,
-            Request.Headers["x-webhook-timestamp"].ToString(),
-            Request.Headers["x-webhook-signature"].ToString(),
-            ct))
-            return Unauthorized();
 
+        string? eventType = null;
         string? orderId = null;
         string? linkReference = null;
         try
         {
             using var json = JsonDocument.Parse(raw);
             var root = json.RootElement;
-            orderId = PmsCashfreeOrders.ReadSuccessfulOrderEvent(root);
-            if (orderId is null)
+            eventType = root.TryGetProperty("type", out var t) ? t.GetString() : null;
+            if (eventType == "PAYMENT_SUCCESS_WEBHOOK")
+                orderId = PmsCashfreeOrders.ReadSuccessfulOrderEvent(root);
+            else if (eventType == "PAYMENT_LINK_EVENT")
                 linkReference = PmsCashfreeSupport.ReadPaidLinkEvent(raw);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
-        { return BadRequest(); }
+        {
+            logger.LogWarning("Rejected malformed subscription webhook CorrelationId={CorrelationId}", correlationId);
+            return BadRequest();
+        }
 
+        PharmacySubscriptionRequest? checkoutRequest = null;
         if (orderId is not null && orderId.StartsWith(PharmacySubscriptionCashfree.ReferencePrefix, StringComparison.Ordinal))
         {
-            var checkoutRequest = await db.PharmacySubscriptionRequests.AsNoTracking()
+            checkoutRequest = await db.PharmacySubscriptionRequests.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.PaymentReference == orderId, ct);
+        }
+
+        var signatureValid = await gateway.VerifyWebhookSignatureAsync(
+            raw,
+            timestamp,
+            signature,
+            checkoutRequest?.PlatformCredentialVersionId,
+            ct);
+
+        if (!signatureValid)
+        {
+            logger.LogWarning("Rejected unauthenticated subscription webhook OrderId={OrderId} CorrelationId={CorrelationId}",
+                orderId ?? linkReference, correlationId);
+            return Unauthorized();
+        }
+
+        var targetRef = orderId ?? linkReference;
+        if (targetRef is null || !targetRef.StartsWith(PharmacySubscriptionCashfree.ReferencePrefix, StringComparison.Ordinal))
+            return Ok();
+
+        var eventKey = $"{eventType}:{targetRef}:{timestamp}";
+        if (await db.PlatformSubscriptionWebhookEvents.AsNoTracking().AnyAsync(e => e.EventId == eventKey, ct))
+            return Ok();
+
+        if (orderId is not null)
+        {
             if (checkoutRequest is null)
                 return Ok();
 
-            var cashfreeOrder = await gateway.FindOrderAsync(checkoutRequest, ct);
+            PharmacySubscriptionCashfree.VerifiedOrderPayment verified;
+            try
+            {
+                verified = await gateway.FindOrderWithPaymentAsync(checkoutRequest, ct);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException || ex is TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Subscription webhook reconciliation failed OrderId={OrderId} CorrelationId={CorrelationId}",
+                    orderId, correlationId);
+                return StatusCode(502);
+            }
+
+            var cashfreeOrder = verified.Order;
             if (cashfreeOrder is null ||
                 !cashfreeOrder.Matches(orderId, checkoutRequest.QuotedAmountPaise / 100m) ||
                 !string.Equals(cashfreeOrder.Status, "PAID", StringComparison.OrdinalIgnoreCase))
@@ -215,19 +404,38 @@ public sealed class PharmacySubscriptionRequestsController(
                 return Ok();
             }
 
-            await provisioning.ProvisionFromPaidOrderAsync(checkoutRequest.Id, ct);
+            await provisioning.ProvisionFromPaidOrderAsync(checkoutRequest.Id, ct, verified.Snapshot);
+            await RecordWebhookEventAsync(eventKey, eventType ?? "PAYMENT_SUCCESS_WEBHOOK", orderId, ct);
             return Ok();
         }
-
-        if (linkReference is null || !linkReference.StartsWith(PharmacySubscriptionCashfree.ReferencePrefix, StringComparison.Ordinal))
-            return Ok();
 
         var request = await db.PharmacySubscriptionRequests.AsNoTracking()
             .SingleOrDefaultAsync(x => x.PaymentReference == linkReference, ct);
         if (request is null)
             return Ok();
 
-        return await ConfirmPayment(request, ct);
+        var confirmResult = await ConfirmPayment(request, ct);
+        await RecordWebhookEventAsync(eventKey, eventType ?? "PAYMENT_LINK_EVENT", linkReference, ct);
+        return confirmResult;
+    }
+
+    private async Task RecordWebhookEventAsync(string eventId, string eventType, string? orderId, CancellationToken ct)
+    {
+        try
+        {
+            db.PlatformSubscriptionWebhookEvents.Add(new PlatformSubscriptionWebhookEvent
+            {
+                EventId = eventId,
+                EventType = eventType,
+                OrderId = orderId,
+                ProcessedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // Concurrent duplicate webhook event already recorded.
+        }
     }
 
     private async Task<IActionResult> SendPaymentLink(int id, CancellationToken ct)
@@ -351,7 +559,23 @@ public sealed class PharmacySubscriptionRequestsController(
         var current = await db.PharmacySubscriptionRequests.AsNoTracking()
             .SingleAsync(x => x.Id == request.Id, ct);
         if (changed == 1 || current.Status == "Paid")
+        {
+            var resolution = await gateway.ResolveCredentialsForRequestAsync(current, ct);
+            var env = resolution.IsSuccess
+                ? PharmacySubscriptionCashfree.ToCheckoutMode(resolution.Credentials!.Environment)
+                : "sandbox";
+            var snapshot = new ConfirmedPaymentSnapshot(
+                ConfirmedPaymentId: link.Id,
+                PaidAmountPaise: (long)Math.Round(link.AmountPaid * 100m, MidpointRounding.AwayFromZero),
+                Currency: link.Currency,
+                PaymentMethod: null,
+                Provider: "Cashfree",
+                Environment: env,
+                PaidAt: current.PaidAt ?? now,
+                ReconciliationStatus: "Verified");
+            await provisioning.EnsurePurchaseEventForPaidRequestAsync(current.Id, snapshot, false, ct);
             return await Invite(current, current.ReviewedByUserId!.Value, ct);
+        }
         if (current.PaidAt.HasValue)
             return Ok(new { current.Id, current.Status, current.PaidAt });
         return await StateConflict(request.Id, ct);

@@ -18,5 +18,6 @@ public sealed class PharmacyPaymentProfile
     [MaxLength(120)] public string? PlatformAppId { get; set; }
     [MaxLength(20)] public string? PlatformEnvironment { get; set; }
     public string? EncryptedPlatformSecret { get; set; }
+    public int? ActivePlatformCredentialVersionId { get; set; }
     public DateTime UpdatedAt { get; set; }
 }

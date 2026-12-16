@@ -23,6 +23,7 @@ public sealed class PublicPharmacySubscriptionController(
     PharmacySubscriptionProvisioningService provisioning,
     IEmailService emailService,
     IConfiguration configuration,
+    IWebHostEnvironment environment,
     ILogger<PublicPharmacySubscriptionController> logger) : ControllerBase
 {
     [HttpGet("pharmacy-subscription-plans")]
@@ -130,27 +131,70 @@ public sealed class PublicPharmacySubscriptionController(
     [HttpPost("pharmacy-subscriptions/checkout")]
     public async Task<IActionResult> Checkout(PublicPharmacyCheckoutRequest input, CancellationToken ct)
     {
-        if (!await gateway.IsOrderGatewayConfiguredAsync(ct))
-            return StatusCode(503, new { message = "Online subscription payments are not configured." });
+        var correlationId = HttpContext.TraceIdentifier;
+
+        var credResolution = await gateway.ResolveActiveCredentialsAsync(ct);
+        if (!credResolution.IsSuccess)
+        {
+            logger.LogWarning("Subscription checkout blocked: {ErrorCode} CorrelationId={CorrelationId}",
+                credResolution.ErrorCode, correlationId);
+            return StatusCode(credResolution.HttpStatusCode, new
+            {
+                code = credResolution.ErrorCode,
+                message = credResolution.ErrorMessage,
+                correlationId,
+                retryable = false
+            });
+        }
+
+        if (!gateway.IsWebhookUrlConfigured())
+        {
+            logger.LogWarning("Subscription checkout blocked: {ErrorCode} CorrelationId={CorrelationId}",
+                SubscriptionGatewayErrorCodes.WebhookUrlMissing, correlationId);
+            return StatusCode(503, new
+            {
+                code = SubscriptionGatewayErrorCodes.WebhookUrlMissing,
+                message = "Subscription payment webhook URL is not configured.",
+                correlationId,
+                retryable = false
+            });
+        }
+
+        if (!IsAllowedReturnUrl(input.ReturnUrl.Trim()))
+        {
+            return BadRequest(new
+            {
+                code = SubscriptionGatewayErrorCodes.InvalidReturnUrl,
+                message = "The return URL origin is not approved for subscription checkout.",
+                correlationId,
+                retryable = false
+            });
+        }
 
         var plan = await db.PharmacySubscriptionPlans.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == input.PlanId && x.IsPublished, ct);
         if (plan is null)
-            return NotFound(new { message = "This plan is unavailable." });
+            return NotFound(new { message = "This plan is unavailable.", correlationId, retryable = false });
 
         var cycle = input.ResolveBillingCycle();
         var annual = cycle == "annual";
+        var billingMonths = annual ? 12 : 1;
         var amountPaise = annual ? PharmacyPublicPlanPricing.AnnualQuote(plan)
             : PharmacyPublicPlanPricing.MonthlyAmountPaise(plan);
         if (amountPaise is null || amountPaise <= 0)
-            return BadRequest(new { message = "This billing cycle is unavailable for the selected plan." });
+            return BadRequest(new { message = "This billing cycle is unavailable for the selected plan.", correlationId, retryable = false });
 
         if (plan.BranchLimit is int limit && input.BranchCount > limit)
-            return BadRequest(new { message = "The requested branch count exceeds the selected plan limit." });
+            return BadRequest(new { message = "The requested branch count exceeds the selected plan limit.", correlationId, retryable = false });
 
+        var trimmedFullName = input.FullName.Trim();
+        var trimmedPharmacyName = input.PharmacyName.Trim();
         var normalizedEmail = input.Email.Trim().ToLowerInvariant();
+        var trimmedPhone = input.Phone.Trim();
+        var trimmedCity = string.IsNullOrWhiteSpace(input.City) ? null : input.City.Trim();
+
         if (await db.Users.AsNoTracking().AnyAsync(u => u.Email != null && u.Email.ToLower() == normalizedEmail, ct))
-            return Conflict(new { message = "An account with this email already exists. Please log in instead." });
+            return Conflict(new { message = "An account with this email already exists. Please log in instead.", correlationId, retryable = false });
 
         var idempotencyKey = input.IdempotencyKey.Trim();
         var existingRequest = await db.PharmacySubscriptionRequests
@@ -158,105 +202,192 @@ public sealed class PublicPharmacySubscriptionController(
 
         if (existingRequest is not null)
         {
+            var sameParameters =
+                existingRequest.PlanId == plan.Id &&
+                existingRequest.BillingIntervalMonths == billingMonths &&
+                existingRequest.QuotedAmountPaise == amountPaise.Value &&
+                string.Equals(existingRequest.FullName, trimmedFullName, StringComparison.Ordinal) &&
+                string.Equals(existingRequest.PharmacyName, trimmedPharmacyName, StringComparison.Ordinal) &&
+                string.Equals(existingRequest.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existingRequest.Phone, trimmedPhone, StringComparison.Ordinal) &&
+                string.Equals(existingRequest.City, trimmedCity, StringComparison.Ordinal) &&
+                existingRequest.BranchCount == input.BranchCount;
+
+            if (!sameParameters)
+            {
+                return Conflict(new
+                {
+                    code = SubscriptionGatewayErrorCodes.IdempotencyConflict,
+                    message = "This checkout attempt already exists with different details.",
+                    correlationId,
+                    retryable = false
+                });
+            }
+
             if (existingRequest.Status == "Paid")
-                return Conflict(new { message = "This checkout session has already been paid and provisioned." });
+            {
+                return Conflict(new
+                {
+                    code = SubscriptionGatewayErrorCodes.IdempotencyConflict,
+                    message = "This checkout session has already been paid and provisioned.",
+                    correlationId,
+                    retryable = false
+                });
+            }
 
             if (existingRequest.Status == "AwaitingPayment" && !string.IsNullOrWhiteSpace(existingRequest.PaymentReference))
             {
+                var boundResolution = await gateway.ResolveCredentialsForRequestAsync(existingRequest, ct);
+                if (!boundResolution.IsSuccess)
+                {
+                    return StatusCode(boundResolution.HttpStatusCode, new
+                    {
+                        code = boundResolution.ErrorCode,
+                        message = boundResolution.ErrorMessage,
+                        correlationId,
+                        retryable = false
+                    });
+                }
+
                 try
                 {
                     var existingOrder = await gateway.FindOrderAsync(existingRequest, ct);
-                    if (existingOrder is not null && !string.IsNullOrWhiteSpace(existingOrder.SessionId))
+                    if (existingOrder is not null)
                     {
-                        var retryToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-                        existingRequest.InvitationHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(retryToken)));
-                        existingRequest.InvitationExpiresAt = DateTime.UtcNow.AddHours(24);
-                        await db.SaveChangesAsync(ct);
-
-                        var creds = await gateway.ResolveCredentialsForRequestAsync(existingRequest, ct);
-                        return Ok(new
+                        if (string.Equals(existingOrder.Status, "PAID", StringComparison.OrdinalIgnoreCase))
                         {
-                            orderId = existingOrder.Id,
-                            paymentSessionId = existingOrder.SessionId,
-                            returnToken = retryToken,
-                            environment = creds is not null
-                                ? PharmacySubscriptionCashfree.ToCheckoutMode(creds.Environment)
-                                : gateway.CheckoutMode
-                        });
+                            return Conflict(new
+                            {
+                                code = SubscriptionGatewayErrorCodes.IdempotencyConflict,
+                                message = "This checkout session has already been paid.",
+                                correlationId,
+                                retryable = false
+                            });
+                        }
+
+                        if (string.Equals(existingOrder.Status, "EXPIRED", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(existingOrder.Status, "TERMINATED", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(existingOrder.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase) ||
+                            (existingOrder.ExpiresAt.HasValue && existingOrder.ExpiresAt.Value <= DateTimeOffset.UtcNow))
+                        {
+                            return Conflict(new
+                            {
+                                code = SubscriptionGatewayErrorCodes.OrderExpired,
+                                message = "This checkout session has expired. Please start a new checkout.",
+                                correlationId,
+                                retryable = false
+                            });
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(existingOrder.SessionId) &&
+                            existingOrder.Matches(existingRequest.PaymentReference, existingRequest.QuotedAmountPaise / 100m))
+                        {
+                            var retryToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+                            existingRequest.InvitationHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(retryToken)));
+                            existingRequest.InvitationExpiresAt = DateTime.UtcNow.AddHours(24);
+                            await db.SaveChangesAsync(ct);
+
+                            return Ok(new
+                            {
+                                orderId = existingOrder.Id,
+                                paymentSessionId = existingOrder.SessionId,
+                                returnToken = retryToken,
+                                environment = PharmacySubscriptionCashfree.ToCheckoutMode(boundResolution.Credentials!.Environment)
+                            });
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is TaskCanceledException && !ct.IsCancellationRequested)
                 {
-                    logger.LogWarning(ex, "Failed to retrieve existing Cashfree order {OrderId}", existingRequest.PaymentReference);
-                    return StatusCode(502, new { message = "Unable to resume Cashfree checkout. Please try again." });
+                    logger.LogWarning(ex,
+                        "Failed to reconcile existing Cashfree order OrderId={OrderId} CorrelationId={CorrelationId}",
+                        existingRequest.PaymentReference, correlationId);
+                    return StatusCode(503, new
+                    {
+                        code = SubscriptionGatewayErrorCodes.ReconciliationPending,
+                        message = "Secure checkout is temporarily unavailable. Please retry in a moment.",
+                        correlationId,
+                        retryable = true
+                    });
                 }
             }
         }
 
+        var creds = credResolution.Credentials!;
         var now = DateTime.UtcNow;
-        var orderId = $"{PharmacySubscriptionCashfree.ReferencePrefix}{Guid.NewGuid():N}"[..38];
+        var orderId = existingRequest?.PaymentReference ?? $"{PharmacySubscriptionCashfree.ReferencePrefix}{Guid.NewGuid():N}"[..38];
         var returnToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var returnTokenHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(returnToken)));
+
+        if (existingRequest is null)
+        {
+            existingRequest = new PharmacySubscriptionRequest
+            {
+                PlanId = plan.Id,
+                PlanName = plan.Name,
+                BranchLimit = plan.BranchLimit,
+                QuotedAmountPaise = amountPaise.Value,
+                BillingIntervalMonths = billingMonths,
+                FullName = trimmedFullName,
+                PharmacyName = trimmedPharmacyName,
+                Email = normalizedEmail,
+                Phone = trimmedPhone,
+                City = trimmedCity,
+                BranchCount = input.BranchCount,
+                Status = "AwaitingPayment",
+                PaymentReference = orderId,
+                CashfreePaymentLinkId = idempotencyKey,
+                PlatformCredentialVersionId = creds.VersionId,
+                InvitationHash = returnTokenHash,
+                InvitationExpiresAt = now.AddHours(24),
+                CreatedAt = now
+            };
+            db.PharmacySubscriptionRequests.Add(existingRequest);
+        }
+        else
+        {
+            existingRequest.PlatformCredentialVersionId ??= creds.VersionId;
+            existingRequest.InvitationHash = returnTokenHash;
+            existingRequest.InvitationExpiresAt = now.AddHours(24);
+        }
+
+        await db.SaveChangesAsync(ct);
 
         var returnUrl = AppendReturnParams(input.ReturnUrl.Trim(), orderId, returnToken);
         var customerId = $"sub_{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedEmail))).ToLowerInvariant()[..20]}";
         var amountInr = amountPaise.Value / 100m;
 
-        CheckoutOrderCreationResult checkoutResult;
-        try
+        var prep = await gateway.PrepareCheckoutOrderAsync(
+            creds,
+            orderId,
+            amountInr,
+            customerId,
+            trimmedFullName,
+            normalizedEmail,
+            trimmedPhone,
+            returnUrl,
+            idempotencyKey,
+            correlationId,
+            ct);
+
+        if (!prep.Success)
         {
-            checkoutResult = await gateway.CreateCheckoutOrderAsync(
-                orderId,
-                amountInr,
-                customerId,
-                input.FullName.Trim(),
-                normalizedEmail,
-                input.Phone.Trim(),
-                returnUrl,
-                idempotencyKey,
-                ct);
+            return StatusCode(prep.HttpStatusCode, new
+            {
+                code = prep.ErrorCode,
+                message = prep.ErrorMessage,
+                correlationId,
+                retryable = prep.Retryable
+            });
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is TaskCanceledException && !ct.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Cashfree order creation failed for {Email}", normalizedEmail);
-            return StatusCode(502, new { message = "Could not initiate Cashfree checkout. Please try again." });
-        }
 
-        var cashfreeOrder = checkoutResult.Order;
-        if (string.IsNullOrWhiteSpace(cashfreeOrder.SessionId))
-            return StatusCode(502, new { message = "Cashfree did not return a payment session." });
-
-        var request = new PharmacySubscriptionRequest
-        {
-            PlanId = plan.Id,
-            PlanName = plan.Name,
-            BranchLimit = plan.BranchLimit,
-            QuotedAmountPaise = amountPaise.Value,
-            BillingIntervalMonths = annual ? 12 : 1,
-            FullName = input.FullName.Trim(),
-            PharmacyName = input.PharmacyName.Trim(),
-            Email = normalizedEmail,
-            Phone = input.Phone.Trim(),
-            City = input.City?.Trim(),
-            BranchCount = input.BranchCount,
-            Status = "AwaitingPayment",
-            PaymentReference = orderId,
-            CashfreePaymentLinkId = idempotencyKey,
-            GatewaySettingsId = checkoutResult.GatewaySettingsId,
-            InvitationHash = returnTokenHash,
-            InvitationExpiresAt = now.AddHours(24),
-            CreatedAt = now
-        };
-
-        db.PharmacySubscriptionRequests.Add(request);
-        await db.SaveChangesAsync(ct);
-
+        var cashfreeOrder = prep.Order!;
         return Ok(new
         {
             orderId = cashfreeOrder.Id,
             paymentSessionId = cashfreeOrder.SessionId,
             returnToken,
-            environment = checkoutResult.CheckoutMode
+            environment = prep.CheckoutMode
         });
     }
 
@@ -264,9 +395,6 @@ public sealed class PublicPharmacySubscriptionController(
     [HttpPost("pharmacy-subscriptions/checkout/verify")]
     public async Task<IActionResult> VerifyCheckout(VerifyPharmacyCheckoutRequest input, CancellationToken ct)
     {
-        if (!await gateway.IsOrderGatewayConfiguredAsync(ct))
-            return StatusCode(503, new { message = "Online subscription payments are not configured." });
-
         var request = await db.PharmacySubscriptionRequests.AsNoTracking()
             .SingleOrDefaultAsync(x => x.PaymentReference == input.OrderId.Trim(), ct);
         if (request is null || string.IsNullOrWhiteSpace(request.InvitationHash))
@@ -297,17 +425,29 @@ public sealed class PublicPharmacySubscriptionController(
             });
         }
 
-        PmsCashfreeOrders.Order? cashfreeOrder;
+        var boundResolution = await gateway.ResolveCredentialsForRequestAsync(request, ct);
+        if (!boundResolution.IsSuccess)
+        {
+            return StatusCode(boundResolution.HttpStatusCode, new
+            {
+                code = boundResolution.ErrorCode,
+                message = boundResolution.ErrorMessage
+            });
+        }
+
+        PharmacySubscriptionCashfree.VerifiedOrderPayment verified;
         try
         {
-            cashfreeOrder = await gateway.FindOrderAsync(request, ct);
+            verified = await gateway.FindOrderWithPaymentAsync(request, ct);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is TaskCanceledException && !ct.IsCancellationRequested)
         {
-            logger.LogWarning(ex, "Cashfree verification failed for order {OrderId}", request.PaymentReference);
-            return StatusCode(502, new { message = "Could not verify payment with Cashfree. Please retry." });
+            logger.LogWarning(ex, "Cashfree verification failed for OrderId={OrderId} CorrelationId={CorrelationId}",
+                request.PaymentReference, HttpContext.TraceIdentifier);
+            return StatusCode(502, new { code = SubscriptionGatewayErrorCodes.Unavailable, message = "Could not verify payment with Cashfree. Please retry." });
         }
 
+        var cashfreeOrder = verified.Order;
         if (cashfreeOrder is null || !cashfreeOrder.Matches(request.PaymentReference!, request.QuotedAmountPaise / 100m))
             return Conflict(new { message = "Cashfree order details do not match this subscription." });
 
@@ -320,7 +460,7 @@ public sealed class PublicPharmacySubscriptionController(
             });
         }
 
-        var result = await provisioning.ProvisionFromPaidOrderAsync(request.Id, ct);
+        var result = await provisioning.ProvisionFromPaidOrderAsync(request.Id, ct, verified.Snapshot);
         return Ok(new
         {
             paymentStatus = "PAID",
@@ -419,5 +559,33 @@ public sealed class PublicPharmacySubscriptionController(
     {
         var separator = returnUrl.Contains('?') ? "&" : "?";
         return $"{returnUrl}{separator}orderId={Uri.EscapeDataString(orderId)}&returnToken={Uri.EscapeDataString(returnToken)}";
+    }
+
+    private bool IsAllowedReturnUrl(string returnUrl)
+    {
+        if (!Uri.TryCreate(returnUrl, UriKind.Absolute, out var uri))
+            return false;
+
+        if (environment.IsDevelopment() && uri.IsLoopback && uri.Scheme is "http" or "https")
+            return true;
+
+        if (uri.Scheme != Uri.UriSchemeHttps)
+            return false;
+
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddOrigin(string? url)
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var u))
+                allowed.Add(u.GetLeftPart(UriPartial.Authority));
+        }
+
+        AddOrigin(configuration["PharmacyFrontend:LoginUrl"]);
+        foreach (var origin in configuration.GetSection("PharmacyFrontend:AllowedReturnOrigins").Get<string[]>() ?? [])
+            AddOrigin(origin);
+        foreach (var origin in configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
+            AddOrigin(origin);
+
+        return allowed.Contains(uri.GetLeftPart(UriPartial.Authority));
     }
 }

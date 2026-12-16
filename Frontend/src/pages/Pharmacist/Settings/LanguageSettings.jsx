@@ -1,4 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import {
+  getPharmacistWorkspacePreferencesApi,
+  updatePharmacistWorkspacePreferencesApi,
+} from '../../../config/api'
 import { useToast } from '../../../components/ToastProvider'
 import { LANGUAGES, setLanguage, useLanguage } from '../../../i18n/language'
 import SettingsPageShell from './SettingsPageShell'
@@ -9,9 +13,28 @@ export default function LanguageSettings() {
   const [selectedLanguage, setSelectedLanguage] = useState(activeLanguage)
   const [statusMessage, setStatusMessage] = useState('')
 
+  useEffect(() => {
+    let active = true
+    getPharmacistWorkspacePreferencesApi()
+      .then((res) => {
+        if (!active || !res) return
+        const p = res?.preferences || res?.Preferences || res?.data || res
+        const serverLang = p?.language ?? p?.Language
+        if (serverLang === 'en' || serverLang === 'te') {
+          setSelectedLanguage(serverLang)
+          setLanguage(serverLang)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
   function handleSave(event) {
     event.preventDefault()
     setLanguage(selectedLanguage)
+    updatePharmacistWorkspacePreferencesApi({ language: selectedLanguage }).catch(() => {})
     const chosen = LANGUAGES.find((item) => item.value === selectedLanguage)
     const msg = `Language preference saved: ${chosen ? chosen.label : selectedLanguage}.`
     setStatusMessage(msg)

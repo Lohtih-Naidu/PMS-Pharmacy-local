@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { getPharmacistProfile } from '../../../config/api'
 import { LANGUAGES, useLanguage } from '../../../i18n/language'
 import { getStoredColorMode, getStoredTheme, resolveColorMode, PMS_THEMES } from '../../../components/themeManager'
 import SettingsPageShell from './SettingsPageShell'
@@ -9,8 +11,38 @@ import {
 
 export default function AboutSettings() {
   const language = useLanguage()
-  const brand = getAppBrandAndVersionInfo()
-  const profile = getPharmacistProfileDetails()
+  const [brand, setBrand] = useState(getAppBrandAndVersionInfo)
+  const [profile, setProfile] = useState(getPharmacistProfileDetails)
+
+  useEffect(() => {
+    let active = true
+    getPharmacistProfile()
+      .then((res) => {
+        if (!active || !res) return
+        const p = res?.profile || res?.Profile || res?.data || res
+        if (p && typeof p === 'object') {
+          setProfile((prev) => ({
+            ...prev,
+            role: p.role ?? p.Role ?? prev.role,
+            assignedPharmacy: p.pharmacyName ?? p.PharmacyName ?? prev.assignedPharmacy,
+            assignedBranch: p.branchName ?? p.BranchName ?? prev.assignedBranch,
+          }))
+          const supportEmail = p.supportEmail ?? p.SupportEmail
+          const supportPhone = p.supportPhone ?? p.SupportPhone
+          if (supportEmail || supportPhone) {
+            setBrand((prev) => ({
+              ...prev,
+              supportEmail: prev.supportEmail || supportEmail || '',
+              supportPhone: prev.supportPhone || supportPhone || '',
+            }))
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
   const activeColorMode = getStoredColorMode()
   const resolvedMode = resolveColorMode(activeColorMode)
   const themeId = getStoredTheme()

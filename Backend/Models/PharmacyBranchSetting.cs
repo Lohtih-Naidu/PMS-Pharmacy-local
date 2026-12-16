@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace AuthDemo.Models;
 
 public class PharmacyBranchSetting
@@ -29,6 +31,18 @@ public class PharmacyBranchSetting
     public bool LowStockNotificationsEnabled { get; set; } = true;
     public bool ExpiryWarningAlertsEnabled { get; set; } = true;
     public bool OrderTransferWarningsEnabled { get; set; } = true;
+
+    [MaxLength(16)] public string BillTemplateType { get; set; } = "classic";
+    [MaxLength(80)] public string BillTemplateTitle { get; set; } = "Medicine Bill";
+    [MaxLength(500)] public string? BillTemplateLogoUrl { get; set; }
+    [MaxLength(200)] public string BillTemplateFooter { get; set; } = "Thank you for choosing our pharmacy.";
+    [MaxLength(1000)] public string? BillTemplateTerms { get; set; }
+    public bool BillTemplateShowPatientContact { get; set; } = true;
+    public bool BillTemplateShowGender { get; set; } = true;
+    public bool BillTemplateShowBatch { get; set; } = true;
+    public bool BillTemplateShowGst { get; set; } = true;
+    public int BillTemplateRevision { get; set; } = 1;
+    [Timestamp] public byte[]? RowVersion { get; set; }
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public int UpdatedByUserId { get; set; }

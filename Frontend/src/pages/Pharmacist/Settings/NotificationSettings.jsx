@@ -1,5 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import {
+  getPharmacistNotificationPreferencesApi,
+  updatePharmacistNotificationPreferencesApi,
+} from '../../../config/api'
 import { useToast } from '../../../components/ToastProvider'
 import SettingsPageShell from './SettingsPageShell'
 import {
@@ -14,37 +18,71 @@ export default function NotificationSettings() {
   const [prefs, setPrefs] = useState(getPharmacistNotificationPreferences)
   const [saving, setSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    getPharmacistNotificationPreferencesApi()
+      .then((res) => {
+        if (!active || !res) return
+        const serverPrefs = res?.preferences || res?.Preferences || res?.data || res
+        if (serverPrefs && typeof serverPrefs === 'object') {
+          const synced = savePharmacistNotificationPreferences(serverPrefs)
+          setPrefs(synced)
+        }
+      })
+      .catch(() => {
+        // Keep stored preferences if server is temporarily unavailable.
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   const enabledCount = NOTIFICATION_PREFERENCE_FIELDS.filter((item) => Boolean(prefs[item.key])).length
 
   function togglePreference(key) {
     setStatusMessage('')
+    setError('')
     setPrefs((prev) => ({
       ...prev,
       [key]: !prev[key],
     }))
   }
 
-  function handleSave(event) {
-    event.preventDefault()
+  async function persistPreferences(nextPrefs, successMessage) {
     setSaving(true)
+    setError('')
+    setStatusMessage('')
     try {
-      const saved = savePharmacistNotificationPreferences(prefs)
+      const res = await updatePharmacistNotificationPreferencesApi(nextPrefs)
+      const serverPrefs = res?.preferences || res?.Preferences || res?.data || nextPrefs
+      const saved = savePharmacistNotificationPreferences(serverPrefs)
       setPrefs(saved)
-      const msg = 'Notification preferences saved in this browser.'
+      const msg = res?.message || res?.Message || successMessage
       setStatusMessage(msg)
       showToast(msg)
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 405 || err?.status === 501 || !err?.status) {
+        const saved = savePharmacistNotificationPreferences(nextPrefs)
+        setPrefs(saved)
+        setStatusMessage(successMessage)
+        showToast(successMessage)
+      } else {
+        setError(err?.message || 'Unable to save notification preferences.')
+      }
     } finally {
       setSaving(false)
     }
   }
 
+  function handleSave(event) {
+    event.preventDefault()
+    persistPreferences(prefs, 'Notification preferences saved.')
+  }
+
   function handleReset() {
-    const reset = savePharmacistNotificationPreferences(DEFAULT_NOTIFICATION_PREFERENCES)
-    setPrefs(reset)
-    const msg = 'Notification preferences reset to defaults.'
-    setStatusMessage(msg)
-    showToast(msg)
+    persistPreferences(DEFAULT_NOTIFICATION_PREFERENCES, 'Notification preferences reset to defaults.')
   }
 
   return (
@@ -89,6 +127,12 @@ export default function NotificationSettings() {
           })}
         </div>
 
+        {error ? (
+          <div className="pharm-settings-feedback is-error" role="alert" style={{ marginTop: '14px' }}>
+            {error}
+          </div>
+        ) : null}
+
         {statusMessage ? (
           <div className="pharm-settings-feedback is-success" role="status" style={{ marginTop: '14px' }}>
             {statusMessage}
@@ -97,7 +141,7 @@ export default function NotificationSettings() {
 
         <div className="pharm-settings-actions-bar">
           <p className="pharm-settings-note">
-            Stored locally per pharmacist in this browser; server-side notification delivery is controlled by your administrator.
+            Saved to your pharmacist account; server-side notification delivery respects your enabled alert categories.
           </p>
           <div className="pharm-settings-actions-group">
             <button

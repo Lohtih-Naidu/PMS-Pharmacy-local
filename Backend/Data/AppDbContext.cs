@@ -141,6 +141,13 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<PharmacyGatewayAttempt> PharmacyGatewayAttempts { get; set; }
     public DbSet<PharmacyGatewayWebhookEvent> PharmacyGatewayWebhookEvents { get; set; }
     public DbSet<PharmacyBankTransferRequest> PharmacyBankTransferRequests { get; set; }
+    public DbSet<PlatformCashfreeCredentialVersion> PlatformCashfreeCredentialVersions { get; set; }
+    public DbSet<PlatformSubscriptionWebhookEvent> PlatformSubscriptionWebhookEvents { get; set; }
+    public DbSet<SubscriptionPurchaseEventOutbox> SubscriptionPurchaseEventOutboxes { get; set; }
+    public DbSet<PharmacistNotificationPreference> PharmacistNotificationPreferences { get; set; }
+    public DbSet<PharmacistWorkspacePreference> PharmacistWorkspacePreferences { get; set; }
+    public DbSet<PharmacyInvoiceSequence> PharmacyInvoiceSequences { get; set; }
+    public DbSet<PharmacyInvoiceSnapshot> PharmacyInvoiceSnapshots { get; set; }
 
     // =====================================================
     // MODEL CONFIGURATION
@@ -158,6 +165,55 @@ public DbSet<Branch> Branches { get; set; }
             entity.HasIndex(x => x.RazorpayPaymentLinkId).IsUnique();
             entity.HasIndex(x => x.RazorpayPaymentId).IsUnique();
             entity.HasIndex(x => x.AdminId).IsUnique();
+            entity.HasIndex(x => x.PlatformCredentialVersionId);
+            entity.HasOne<PlatformCashfreeCredentialVersion>()
+                .WithMany()
+                .HasForeignKey(x => x.PlatformCredentialVersionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PlatformSubscriptionWebhookEvent>(entity =>
+        {
+            entity.HasIndex(x => x.EventId).IsUnique();
+        });
+
+        modelBuilder.Entity<SubscriptionPurchaseEventOutbox>(entity =>
+        {
+            entity.HasIndex(x => x.EventKey).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.NextAttemptAt });
+            entity.HasIndex(x => x.SubscriptionRequestId);
+        });
+
+        modelBuilder.Entity<PharmacyNotification>(entity =>
+        {
+            entity.Property(x => x.Category).HasMaxLength(64);
+            entity.Property(x => x.EventKey).HasMaxLength(160);
+            entity.Property(x => x.SenderLabel).HasMaxLength(120);
+            entity.HasIndex(x => new { x.EventKey, x.UserId })
+                .IsUnique()
+                .HasFilter("[EventKey] IS NOT NULL AND [UserId] IS NOT NULL");
+        });
+
+        modelBuilder.Entity<PharmacistNotificationPreference>(entity =>
+        {
+            entity.HasIndex(x => x.UserId).IsUnique();
+        });
+
+        modelBuilder.Entity<PharmacistWorkspacePreference>(entity =>
+        {
+            entity.HasIndex(x => x.UserId).IsUnique();
+        });
+
+        modelBuilder.Entity<PharmacyInvoiceSequence>(entity =>
+        {
+            entity.HasIndex(x => new { x.PharmacyId, x.BranchId, x.FinancialYear }).IsUnique();
+        });
+
+        modelBuilder.Entity<PharmacyInvoiceSnapshot>(entity =>
+        {
+            entity.HasIndex(x => x.BillId).IsUnique();
+            entity.HasIndex(x => x.InvoiceNumber).IsUnique();
+            entity.HasIndex(x => new { x.PharmacyId, x.BranchId, x.IssuedAt });
         });
 
         modelBuilder.Entity<PharmacySubscriptionEmailOutbox>(entity =>

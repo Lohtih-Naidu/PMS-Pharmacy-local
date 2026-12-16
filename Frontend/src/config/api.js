@@ -1038,6 +1038,42 @@ export function getPharmacistAssignmentStatus() {
   return request('pharmacy-auth/assignment-status')
 }
 
+export function getPharmacistProfile() {
+  return request('pharmacy-auth/profile', { authRole: 'pharmacist' })
+}
+
+export function updatePharmacistProfile(payload) {
+  return request('pharmacy-auth/profile', {
+    authRole: 'pharmacist',
+    method: 'PUT',
+    body: JSON.stringify(apiPayload(payload)),
+  })
+}
+
+export function getPharmacistNotificationPreferencesApi() {
+  return request('pharmacy-auth/notification-preferences', { authRole: 'pharmacist' })
+}
+
+export function updatePharmacistNotificationPreferencesApi(payload) {
+  return request('pharmacy-auth/notification-preferences', {
+    authRole: 'pharmacist',
+    method: 'PUT',
+    body: JSON.stringify(apiPayload(payload)),
+  })
+}
+
+export function getPharmacistWorkspacePreferencesApi() {
+  return request('pharmacy-auth/workspace-preferences', { authRole: 'pharmacist' })
+}
+
+export function updatePharmacistWorkspacePreferencesApi(payload) {
+  return request('pharmacy-auth/workspace-preferences', {
+    authRole: 'pharmacist',
+    method: 'PUT',
+    body: JSON.stringify(apiPayload(payload)),
+  })
+}
+
 export function changeSignedInPharmacistPassword(payload) {
   return request('pharmacy-auth/change-password', {
     authRole: 'pharmacist',

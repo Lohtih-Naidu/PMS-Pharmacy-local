@@ -32,4 +32,12 @@ public class PharmacyNotification
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime? ReadAt { get; set; }
+
+    public string? Category { get; set; }
+
+    public int? SubscriptionRequestId { get; set; }
+
+    public string? EventKey { get; set; }
+
+    public string? SenderLabel { get; set; }
 }

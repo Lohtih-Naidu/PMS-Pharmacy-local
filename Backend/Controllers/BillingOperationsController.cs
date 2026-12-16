@@ -371,10 +371,37 @@ public class BillingOperationsController : PharmacyApiControllerBase
             });
         }
 
+        var snapshot = await _db.PharmacyInvoiceSnapshots.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.BillId == id && x.PharmacyId == PharmacyId && x.BranchId == BranchId);
+
+        PharmacyInvoiceFinalizationService.InvoiceSnapshotDto? invoice = null;
+        if (snapshot != null)
+        {
+            invoice = System.Text.Json.JsonSerializer.Deserialize<PharmacyInvoiceFinalizationService.InvoiceSnapshotDto>(
+                snapshot.SnapshotJson,
+                new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+        }
+
         return Ok(new
         {
             Success = true,
-            Bill = bill
+            Bill = new
+            {
+                bill.Id,
+                bill.PatientId,
+                bill.PrescriptionId,
+                bill.BillDate,
+                bill.SubTotal,
+                bill.GSTAmount,
+                bill.Discount,
+                bill.GrandTotal,
+                bill.PaidAmount,
+                bill.BalanceDue,
+                bill.PaymentStatus,
+                bill.Items,
+                bill.Payments,
+                invoice
+            }
         });
     }
 
