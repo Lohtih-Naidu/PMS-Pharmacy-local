@@ -539,33 +539,29 @@ export default function PurchaseOrders() {
   }
 
   // Action Helpers: Receive & Cancel
-  async function handleReceive(id) {
+  async function handleReceive(id, orderItem = null) {
     if (!id) return
+    const targetOrder = orderItem || items.find((o) => String(getItemId(o)).trim().toLowerCase() === String(id).trim().toLowerCase())
+    const receivedQty = Number(targetOrder?.orderQuantity || targetOrder?.quantity || 1)
+    const unitCost = Number(targetOrder?.unitPrice || 0)
     setLoading(true)
     try {
-      try {
-        await receivePurchaseOrder(id, { supplierInvoiceNumber: '', items: [] })
-      } catch (rxErr) {
-        console.warn('Backend receive failed, updating locally:', rxErr.message)
-      }
-      setItems(prev => {
-        const targetId = String(id).trim().toLowerCase()
-        const targetNorm = targetId.replace(/[\s-_]+/g, '')
-        const next = prev.map(o => {
-          const oId = String(getItemId(o)).trim().toLowerCase()
-          if (oId === targetId || oId.replace(/[\s-_]+/g, '') === targetNorm) {
-            return { ...o, status: 'Received', orderStatus: 'Received' }
-          }
-          return o
-        })
-        writeLocalPurchaseOrders(next)
-        loadSummaryMetrics(next)
-        return next
+      await receivePurchaseOrder(id, {
+        supplierInvoiceNumber: `INV-${getPoNum(targetOrder) || id}`,
+        items: targetOrder?.medicineId
+          ? [{
+              purchaseOrderItemId: targetOrder?.items?.[0]?.id || undefined,
+              medicineId: Number(targetOrder.medicineId) || targetOrder.medicineId,
+              batchNumber: getBatchNo(targetOrder) !== '-' ? getBatchNo(targetOrder) : `BATCH-${id}`,
+              receivedQuantity: receivedQty,
+              unitCost,
+            }]
+          : [],
       })
       showToast('Stock received and inventory values updated!')
-      refresh()
+      await refresh()
     } catch (error) {
-      showToast(error.message, 'error')
+      showToast(error?.message || 'Unable to receive purchase order.', 'error')
     } finally {
       setLoading(false)
     }
@@ -575,29 +571,11 @@ export default function PurchaseOrders() {
     if (!id) return
     setLoading(true)
     try {
-      try {
-        await changePurchaseOrderStatus(id, { status: 'Cancelled' })
-      } catch (cxErr) {
-        console.warn('Backend cancel failed, updating locally:', cxErr.message)
-      }
-      setItems(prev => {
-        const targetId = String(id).trim().toLowerCase()
-        const targetNorm = targetId.replace(/[\s-_]+/g, '')
-        const next = prev.map(o => {
-          const oId = String(getItemId(o)).trim().toLowerCase()
-          if (oId === targetId || oId.replace(/[\s-_]+/g, '') === targetNorm) {
-            return { ...o, status: 'Cancelled', orderStatus: 'Cancelled' }
-          }
-          return o
-        })
-        writeLocalPurchaseOrders(next)
-        loadSummaryMetrics(next)
-        return next
-      })
+      await changePurchaseOrderStatus(id, { status: 'Cancelled' })
       showToast('Purchase order cancelled.')
-      refresh()
+      await refresh()
     } catch (error) {
-      showToast(error.message, 'error')
+      showToast(error?.message || 'Unable to cancel purchase order.', 'error')
     } finally {
       setLoading(false)
     }
@@ -897,12 +875,13 @@ export default function PurchaseOrders() {
                         <td>{getOrderStatusBadge(item)}</td>
                         <td>
                           <RowActions
-                            actions={[
-                              { label: 'View', onClick: () => openView(item) },
-                              { label: 'Edit', onClick: () => openEdit(item) },
-                              { label: 'Receive', onClick: () => handleReceive(getId(item, index)), disabled: String(item?.status || item?.orderStatus || '').toLowerCase() === 'received' },
-                              { label: 'Cancel', onClick: () => handleCancel(getId(item, index)), disabled: String(item?.status || item?.orderStatus || '').toLowerCase() === 'cancelled', danger: true }
-                            ]}
+                            itemName={getPoNum(item)}
+                            isActive={String(item?.status || item?.orderStatus || '').toLowerCase() !== 'cancelled'}
+                            onView={() => openView(item)}
+                            onEdit={() => openEdit(item)}
+                            onStatus={() => handleReceive(getId(item, index), item)}
+                            statusDisabled={['received', 'cancelled'].includes(String(item?.status || item?.orderStatus || '').toLowerCase())}
+                            onDelete={() => handleCancel(getId(item, index))}
                           />
                         </td>
                       </tr>

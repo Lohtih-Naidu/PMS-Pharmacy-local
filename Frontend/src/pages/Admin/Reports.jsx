@@ -149,7 +149,15 @@ export default function Reports() {
     setLoading(true)
     setSelectedReportTitle(reportName)
     try {
-      const response = await reportFn(searchId)
+      const toDate = new Date()
+      const fromDate = new Date(toDate)
+      fromDate.setDate(fromDate.getDate() - 30)
+      const params = {
+        from: fromDate.toISOString().split('T')[0],
+        to: toDate.toISOString().split('T')[0],
+        ...(searchId.trim() ? { search: searchId.trim() } : {}),
+      }
+      const response = await reportFn(params)
       const list = normalizeList(response)
       setItems(list)
       showToast(`${reportName} loaded (${list.length} records).`)

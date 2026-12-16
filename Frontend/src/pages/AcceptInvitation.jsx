@@ -10,7 +10,10 @@ export default function AcceptInvitation() {
   const navigate = useNavigate()
   const { showToast } = useToast()
 
-  const initialToken = searchParams.get('token') || ''
+  const initialHashToken = typeof window !== 'undefined'
+    ? new URLSearchParams(String(window.location.hash || '').replace(/^#/, '')).get('token') || ''
+    : ''
+  const initialToken = searchParams.get('token') || initialHashToken
   const [token, setToken] = useState(initialToken)
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -32,8 +35,8 @@ export default function AcceptInvitation() {
       return
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long.')
+    if (password.length < 12) {
+      setError('Password must be at least 12 characters long.')
       return
     }
 
@@ -121,10 +124,10 @@ export default function AcceptInvitation() {
                 id="invitation-password"
                 type="password"
                 required
-                minLength={6}
+                minLength={12}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter at least 6 characters"
+                placeholder="Enter at least 12 characters"
                 style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px' }}
               />
             </div>
@@ -137,7 +140,7 @@ export default function AcceptInvitation() {
                 id="invitation-confirm"
                 type="password"
                 required
-                minLength={6}
+                minLength={12}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter password"

@@ -167,7 +167,7 @@ async function toggleClinicStatus(clinic) {
     setEditingClinic(null)
   }
 
-  function handleDelete(clinic) {
+  async function handleDelete(clinic) {
     const name = clinicName(clinic)
     if (!await confirmAction(`Are you sure you want to delete ${name}?`)) return
     const id = clinicId(clinic)

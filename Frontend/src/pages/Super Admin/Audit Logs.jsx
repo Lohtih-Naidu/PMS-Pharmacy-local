@@ -167,7 +167,7 @@ function AuditLogs() {
     setLoading(true)
     setError(null)
     try {
-      const params = {}
+      const params = { pageSize: 100 }
       if (targetBranchId && String(targetBranchId).trim()) {
         params.branchId = String(targetBranchId).trim()
       }
@@ -243,7 +243,8 @@ function AuditLogs() {
       const matchesStart = !start || (date && date >= start)
       const matchesEnd = !end || (date && date <= end)
       const selectedBranch = branches.find((branch) => String(branch.id) === String(branchId))
-      const matchesBranch = !branchId || String(log.branchId) === String(branchId) || log.branchName === selectedBranch?.branchName
+      const logHasBranchMeta = Boolean(log.branchId || log.branchName)
+      const matchesBranch = !branchId || !logHasBranchMeta || String(log.branchId) === String(branchId) || log.branchName === selectedBranch?.branchName
       return matchesTab && matchesAction && matchesQuery && matchesStart && matchesEnd && matchesBranch
     })
   }, [actionFilter, branchId, branches, deferredQuery, endDate, logs, startDate, tab])
@@ -256,7 +257,8 @@ function AuditLogs() {
       const matchesStart = !start || (date && date >= start)
       const matchesEnd = !end || (date && date <= end)
       const selectedBranch = branches.find((branch) => String(branch.id) === String(branchId))
-      const matchesBranch = !branchId || String(log.branchId) === String(branchId) || log.branchName === selectedBranch?.branchName
+      const logHasBranchMeta = Boolean(log.branchId || log.branchName)
+      const matchesBranch = !branchId || !logHasBranchMeta || String(log.branchId) === String(branchId) || log.branchName === selectedBranch?.branchName
       return matchesStart && matchesEnd && matchesBranch
     })
   }, [branches, endDate, branchId, logs, startDate])

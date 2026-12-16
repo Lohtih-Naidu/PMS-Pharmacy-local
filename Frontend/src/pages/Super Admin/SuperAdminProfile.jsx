@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { clearApiCaches, logoutPharmacist, logoutPharmacyAdmin, logoutSuperAdmin } from '../../config/api'
+import { clearNotificationCount } from '../../services/notificationManager'
 import { hasPermission, readAdminPermissions } from '../../config/permissions'
 import SuperAdminSidebar from './SuperAdminSidebar'
 import SuperAdminTopbar from './SuperAdminTopbar'
@@ -48,7 +50,7 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
     isPharmacist ? 'pharmacistUser' : isPharmacyAdmin ? 'pharmacyAdminUser' : 'superAdminUser'
   )
   const name = user?.name || user?.fullName || (isPharmacist ? 'Pharmacist' : isPharmacyAdmin ? 'Admin' : 'Super Admin')
-  const email = user?.email || (isPharmacist ? 'pharmacist@gmail.com' : isPharmacyAdmin ? 'admin@gmail.com' : 'superadmin@gmail.com')
+  const email = user?.email || '—'
   const roleLabel = isPharmacist ? 'Pharmacist' : isPharmacyAdmin ? 'Admin' : 'Super Admin'
   
   const getInitials = (val) => {
@@ -72,17 +74,26 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
     return []
   }, [isPharmacist, isPharmacyAdmin])
 
-  function logout() {
+  async function logout() {
+    const logoutApi = isPharmacist ? logoutPharmacist : isPharmacyAdmin ? logoutPharmacyAdmin : logoutSuperAdmin
+    try {
+      await logoutApi()
+    } catch {
+      // Clear local session state even if logout endpoint fails
+    }
     const keys = isPharmacyAdmin
-      ? ['pharmacyAdminToken', 'pharmacyAdminUser', 'pharmacyAdminAssignment']
+      ? ['pharmacyAdminToken', 'pharmacyAdminUser', 'pharmacyAdminAssignment', '__pms_admin_pending_auth', 'workingBranchId', 'workingPharmacyId', 'workingPharmacyName', 'pharmacySettings']
       : isPharmacist
-      ? ['pharmacistToken', 'pharmacistUser', 'pharmacistAssignment']
-      : ['superAdminToken', 'superAdminUser']
+      ? ['pharmacistToken', 'pharmacistUser', 'pharmacistAssignment', 'workingBranchId', 'workingPharmacyId', 'workingPharmacyName', 'pharmacySettings']
+      : ['superAdminToken', 'superAdminUser', 'pharmacySuperAdminToken', 'workingBranchId', 'workingPharmacyId', 'workingPharmacyName']
 
     keys.forEach((key) => {
       sessionStorage.removeItem(key)
       localStorage.removeItem(key)
     })
+    clearApiCaches()
+    clearNotificationCount(isPharmacist ? 'pharmacist' : isPharmacyAdmin ? 'pharmacyAdmin' : 'superAdmin')
+    window.dispatchEvent(new CustomEvent('pms:auth-logout'))
     navigate('/login')
   }
 
@@ -148,7 +159,7 @@ export default function SuperAdminProfile({ initialTab = 'profile', roleType = '
             <button
               className="profile-bell"
               type="button"
-              onClick={() => navigate(isPharmacist ? '/pharmacist/dashboard' : '/admin/expiry-alerts')}
+              onClick={() => navigate(isPharmacist ? '/pharmacist/notifications' : '/admin/notifications')}
               aria-label="View notifications"
             >
               <LuBell size={21} strokeWidth={1.8} />

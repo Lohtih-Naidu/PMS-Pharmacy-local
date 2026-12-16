@@ -105,6 +105,8 @@ export default function ChangePasswordForm({
         ? 'pharmacist'
         : isPharmacyAdmin
         ? 'pharmacy-admin'
+        : (sessionStorage.getItem('superAdminToken') || localStorage.getItem('superAdminToken') || roleType === 'super-admin')
+        ? 'super-admin'
         : (sessionStorage.getItem('pharmacyAdminToken') || localStorage.getItem('pharmacyAdminToken'))
         ? 'pharmacy-admin'
         : (sessionStorage.getItem('pharmacistToken') || localStorage.getItem('pharmacistToken'))
