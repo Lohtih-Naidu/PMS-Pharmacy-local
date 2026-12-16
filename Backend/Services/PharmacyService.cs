@@ -321,6 +321,11 @@ public class PharmacyService : IPharmacyService
                 "PrescriptionUpdated",
                 new { PrescriptionId = prescription.Id, prescription.Status });
 
+            await _realtime.PublishPharmacistDashboardChangedAsync(
+                pharmacyId,
+                branchId,
+                new[] { "dispensing", "prescriptions", "inventory" });
+
             return "Medicines dispensed successfully.";
         }
         catch (DbUpdateConcurrencyException)

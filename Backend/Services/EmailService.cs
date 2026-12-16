@@ -17,6 +17,23 @@ public sealed class EmailService : IEmailService
         _logger = logger;
     }
 
+    public async Task SendHtmlEmailAsync(
+        string recipientEmail, string recipientName, string subject, string htmlBody)
+    {
+        if (string.IsNullOrWhiteSpace(subject))
+            throw new ArgumentException("Email subject is required.", nameof(subject));
+        if (string.IsNullOrWhiteSpace(htmlBody))
+            throw new ArgumentException("Email body is required.", nameof(htmlBody));
+
+        var message = new MimeMessage
+        {
+            Subject = subject,
+            Body = new TextPart("html") { Text = htmlBody }
+        };
+
+        await SendEmailAsync(recipientEmail, recipientName, message);
+    }
+
     public async Task SendDemoVideoEmailAsync(
         string recipientEmail, string recipientName, string pharmacyName, string videoUrl)
     {

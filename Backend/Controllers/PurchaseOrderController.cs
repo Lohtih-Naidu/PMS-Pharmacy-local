@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Helpers;
 using AuthDemo.Models;
+using AuthDemo.Services;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,13 +17,16 @@ public class PurchaseOrderController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly AdminNotificationService _notifications;
 
     public PurchaseOrderController(
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        AdminNotificationService notifications)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _notifications = notifications;
     }
 
     // =====================================================
@@ -141,6 +145,8 @@ public class PurchaseOrderController : PharmacyApiControllerBase
         _db.PurchaseOrders.Add(po);
 
         await _db.SaveChangesAsync();
+
+        try { await _notifications.NotifyPurchaseOrderEventAsync(po.Id, "Created"); } catch { }
 
         return CreatedAtAction(
             nameof(Get),
@@ -483,6 +489,8 @@ public class PurchaseOrderController : PharmacyApiControllerBase
 
         await _db.SaveChangesAsync();
 
+        try { await _notifications.NotifyPurchaseOrderEventAsync(po.Id, dto.Status); } catch { }
+
         return Ok(new
         {
             Success = true,
@@ -790,6 +798,8 @@ public class PurchaseOrderController : PharmacyApiControllerBase
         await _db.SaveChangesAsync();
 
         await tx.CommitAsync();
+
+        try { await _notifications.NotifyPurchaseOrderEventAsync(po.Id, "Received"); } catch { }
 
         return Ok(new
         {

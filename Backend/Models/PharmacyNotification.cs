@@ -40,4 +40,16 @@ public class PharmacyNotification
     public string? EventKey { get; set; }
 
     public string? SenderLabel { get; set; }
+
+    public string? NotificationType { get; set; }
+
+    public string? Severity { get; set; }
+
+    public string? ReferenceType { get; set; }
+
+    public int? ReferenceId { get; set; }
+
+    public string? DeduplicationKey { get; set; }
+
+    public string? MetadataJson { get; set; }
 }

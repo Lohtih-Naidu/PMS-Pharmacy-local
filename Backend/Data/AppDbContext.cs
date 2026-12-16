@@ -138,6 +138,7 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<PharmacyUploadedEvidence> PharmacyUploadedEvidences { get; set; }
     public DbSet<PharmacyPaymentProfile> PharmacyPaymentProfiles { get; set; }
     public DbSet<BranchGatewaySettings> BranchGatewaySettings { get; set; }
+    public DbSet<BranchGatewaySettingsVersion> BranchGatewaySettingsVersions { get; set; }
     public DbSet<PharmacyGatewayAttempt> PharmacyGatewayAttempts { get; set; }
     public DbSet<PharmacyGatewayWebhookEvent> PharmacyGatewayWebhookEvents { get; set; }
     public DbSet<PharmacyBankTransferRequest> PharmacyBankTransferRequests { get; set; }
@@ -148,6 +149,8 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<PharmacistWorkspacePreference> PharmacistWorkspacePreferences { get; set; }
     public DbSet<PharmacyInvoiceSequence> PharmacyInvoiceSequences { get; set; }
     public DbSet<PharmacyInvoiceSnapshot> PharmacyInvoiceSnapshots { get; set; }
+    public DbSet<AdminNotificationSetting> AdminNotificationSettings { get; set; }
+    public DbSet<NotificationEmailOutbox> NotificationEmailOutboxes { get; set; }
 
     // =====================================================
     // MODEL CONFIGURATION
@@ -189,9 +192,27 @@ public DbSet<Branch> Branches { get; set; }
             entity.Property(x => x.Category).HasMaxLength(64);
             entity.Property(x => x.EventKey).HasMaxLength(160);
             entity.Property(x => x.SenderLabel).HasMaxLength(120);
+            entity.Property(x => x.NotificationType).HasMaxLength(40);
+            entity.Property(x => x.Severity).HasMaxLength(20);
+            entity.Property(x => x.ReferenceType).HasMaxLength(40);
+            entity.Property(x => x.DeduplicationKey).HasMaxLength(180);
             entity.HasIndex(x => new { x.EventKey, x.UserId })
                 .IsUnique()
                 .HasFilter("[EventKey] IS NOT NULL AND [UserId] IS NOT NULL");
+            entity.HasIndex(x => new { x.DeduplicationKey, x.UserId })
+                .IsUnique()
+                .HasFilter("[DeduplicationKey] IS NOT NULL AND [UserId] IS NOT NULL");
+        });
+
+        modelBuilder.Entity<AdminNotificationSetting>(entity =>
+        {
+            entity.HasIndex(x => x.AdminId).IsUnique();
+        });
+
+        modelBuilder.Entity<NotificationEmailOutbox>(entity =>
+        {
+            entity.HasIndex(x => x.DeduplicationKey).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.NextAttemptAt });
         });
 
         modelBuilder.Entity<PharmacistNotificationPreference>(entity =>
@@ -292,7 +313,17 @@ public DbSet<Branch> Branches { get; set; }
             e.Property(x => x.Environment).HasMaxLength(20);
             e.Property(x => x.WebhookRoutingKey).HasMaxLength(40);
         });
+        modelBuilder.Entity<BranchGatewaySettingsVersion>(e => {
+            e.HasIndex(x => new { x.GatewaySettingsId, x.IsActive });
+            e.HasIndex(x => new { x.PharmacyId, x.Id });
+            e.Property(x => x.Environment).HasMaxLength(20);
+            e.Property(x => x.KeyId).HasMaxLength(120);
+            e.Property(x => x.MerchantIdentityFingerprint).HasMaxLength(64);
+        });
         modelBuilder.Entity<PharmacyGatewayAttempt>(e => {
+            e.Property(x => x.GatewayEnvironment).HasMaxLength(20);
+            e.Property(x => x.MerchantIdentityFingerprint).HasMaxLength(64);
+            e.Property(x => x.ProviderType).HasMaxLength(30);
             e.Property(x => x.Amount).HasPrecision(18, 2);
             e.Property(x => x.IdempotencyKey).HasMaxLength(100);
             e.Property(x => x.Method).HasMaxLength(30);

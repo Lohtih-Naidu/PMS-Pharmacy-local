@@ -8,6 +8,45 @@ using AuthDemo.Models;
 
 namespace AuthDemo.Services;
 
+public static class CashfreeGatewayErrorCode
+{
+    public const string AuthenticationFailed = "GATEWAY_AUTHENTICATION_FAILED";
+    public const string AccessDenied = "GATEWAY_ACCESS_DENIED";
+    public const string EnvironmentMismatch = "GATEWAY_ENVIRONMENT_MISMATCH";
+    public const string ReferenceNotFound = "GATEWAY_REFERENCE_NOT_FOUND";
+    public const string RateLimited = "GATEWAY_RATE_LIMITED";
+    public const string Unavailable = "GATEWAY_UNAVAILABLE";
+    public const string Timeout = "GATEWAY_TIMEOUT";
+    public const string ResponseInvalid = "GATEWAY_RESPONSE_INVALID";
+    public const string CredentialDecryptionFailed = "GATEWAY_CREDENTIAL_DECRYPTION_FAILED";
+}
+
+public sealed class CashfreeGatewayException : Exception
+{
+    public string Code { get; }
+    public int HttpStatus { get; }
+    public int? UpstreamStatusCode { get; }
+    public string? ProviderErrorCode { get; }
+    public string? UpstreamRequestId { get; }
+
+    public CashfreeGatewayException(
+        string code,
+        string safeMessage,
+        int httpStatus = 502,
+        int? upstreamStatusCode = null,
+        string? providerErrorCode = null,
+        string? upstreamRequestId = null,
+        Exception? innerException = null)
+        : base(safeMessage, innerException)
+    {
+        Code = code;
+        HttpStatus = httpStatus;
+        UpstreamStatusCode = upstreamStatusCode;
+        ProviderErrorCode = providerErrorCode;
+        UpstreamRequestId = upstreamRequestId;
+    }
+}
+
 public sealed class PmsCashfreeSupport
 {
     private readonly IConfiguration _config;
@@ -65,20 +104,149 @@ public sealed class PmsCashfreeSupport
         return null;
     }
 
-    public HttpClient Client(BranchGatewaySettings merchant) =>
-        Client(merchant.Environment, merchant.KeyId, Decrypt(merchant.EncryptedKeySecret));
+    public static string MerchantFingerprint(string environment, string keyId)
+    {
+        var env = NormalizeEnvironment(environment) ?? environment.Trim();
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{env}:{keyId.Trim()}"));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public HttpClient Client(BranchGatewaySettings merchant)
+    {
+        string secret;
+        try { secret = Decrypt(merchant.EncryptedKeySecret); }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
+        {
+            throw new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.CredentialDecryptionFailed,
+                "Stored Cashfree merchant credentials could not be decrypted.",
+                httpStatus: 503,
+                innerException: ex);
+        }
+        return Client(merchant.Environment, merchant.KeyId, secret);
+    }
+
+    public HttpClient Client(BranchGatewaySettingsVersion version)
+    {
+        string secret;
+        try { secret = Decrypt(version.EncryptedKeySecret); }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or InvalidOperationException)
+        {
+            throw new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.CredentialDecryptionFailed,
+                "Stored Cashfree credential version could not be decrypted.",
+                httpStatus: 503,
+                innerException: ex);
+        }
+        return Client(version.Environment, version.KeyId, secret);
+    }
 
     public HttpClient Client(string environment, string appId, string secret)
     {
+        var normalized = NormalizeEnvironment(environment) ?? throw new CashfreeGatewayException(
+            CashfreeGatewayErrorCode.EnvironmentMismatch,
+            "Unsupported Cashfree environment configuration.",
+            httpStatus: 409);
         if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(secret))
-            throw new InvalidOperationException("Cashfree credentials are not configured.");
+            throw new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.AuthenticationFailed,
+                "Cashfree credentials are not configured.",
+                httpStatus: 503);
         var client = _factory.CreateClient("PmsCashfree");
-        client.BaseAddress = new Uri(IsLiveEnvironment(environment) ? ProductionBaseUrl : SandboxBaseUrl);
+        client.BaseAddress = new Uri(normalized == "Live" ? ProductionBaseUrl : SandboxBaseUrl);
         client.DefaultRequestHeaders.Add("x-api-version", "2025-01-01");
         client.DefaultRequestHeaders.Add("x-client-id", appId);
         client.DefaultRequestHeaders.Add("x-client-secret", secret);
         return client;
     }
+
+    public async Task ProbeCredentialsAsync(string environment, string appId, string secret, CancellationToken ct)
+    {
+        using var client = Client(environment, appId, secret);
+        try
+        {
+            using var response = await client.GetAsync("orders/pms-connectivity-probe", ct);
+            if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound)
+                return;
+            await ThrowForFailedResponseAsync(response, ct);
+        }
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw ClassifyTransportException(ex, ct);
+        }
+    }
+
+    public static async Task<NeverReturn> ThrowForFailedResponseAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var upstreamStatus = (int)response.StatusCode;
+        var requestId = response.Headers.TryGetValues("x-request-id", out var values)
+            ? values.FirstOrDefault() : null;
+        string? providerCode = null;
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("code", out var codeEl))
+                    providerCode = codeEl.GetString();
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON error payloads; never expose raw upstream bodies.
+        }
+
+        var (code, message, httpStatus) = response.StatusCode switch
+        {
+            HttpStatusCode.Unauthorized => (
+                CashfreeGatewayErrorCode.AuthenticationFailed,
+                "Cashfree rejected the configured merchant credentials. Ask the administrator to verify the App ID, Secret Key, and environment.",
+                502),
+            HttpStatusCode.Forbidden => (
+                CashfreeGatewayErrorCode.AccessDenied,
+                "Cashfree denied access for this merchant account or API feature.",
+                502),
+            HttpStatusCode.NotFound => (
+                CashfreeGatewayErrorCode.ReferenceNotFound,
+                "The Cashfree payment reference was not found under the configured merchant and environment.",
+                404),
+            HttpStatusCode.TooManyRequests => (
+                CashfreeGatewayErrorCode.RateLimited,
+                "Cashfree rate limit reached. Retry verification shortly.",
+                503),
+            >= HttpStatusCode.InternalServerError => (
+                CashfreeGatewayErrorCode.Unavailable,
+                "Cashfree payment gateway is temporarily unavailable.",
+                503),
+            _ => (
+                CashfreeGatewayErrorCode.ResponseInvalid,
+                "Cashfree returned an unexpected error response.",
+                502)
+        };
+
+        throw new CashfreeGatewayException(code, message, httpStatus, upstreamStatus, providerCode, requestId);
+    }
+
+    public static CashfreeGatewayException ClassifyTransportException(Exception ex, CancellationToken ct)
+    {
+        if (ex is CashfreeGatewayException cge)
+            return cge;
+        if (ex is TaskCanceledException && !ct.IsCancellationRequested)
+            return new CashfreeGatewayException(CashfreeGatewayErrorCode.Timeout,
+                "Cashfree verification timed out. Retry shortly.", httpStatus: 504, innerException: ex);
+        if (ex is JsonException or KeyNotFoundException or FormatException)
+            return new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid,
+                "Cashfree returned an invalid or unreadable response.", httpStatus: 502, innerException: ex);
+        if (ex is CryptographicException)
+            return new CashfreeGatewayException(CashfreeGatewayErrorCode.CredentialDecryptionFailed,
+                "Stored Cashfree credentials could not be decrypted.", httpStatus: 503, innerException: ex);
+        return new CashfreeGatewayException(CashfreeGatewayErrorCode.Unavailable,
+            "Could not reach the Cashfree payment gateway.", httpStatus: 503, innerException: ex);
+    }
+
+    public readonly struct NeverReturn { }
 
     public static bool VerifyWebhook(byte[] body, string timestamp, string signature, string secret)
     {
@@ -117,12 +285,20 @@ public sealed class PmsCashfreeSupport
 
     public static async Task<CashfreeLink?> FindLinkAsync(HttpClient client, string reference, CancellationToken ct)
     {
-        using var response = await client.GetAsync($"links/{Uri.EscapeDataString(reference)}", ct);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-            return null;
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<CashfreeLink>(ct)
-            ?? throw new JsonException("Cashfree returned an empty link.");
+        try
+        {
+            using var response = await client.GetAsync($"links/{Uri.EscapeDataString(reference)}", ct);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return null;
+            if (!response.IsSuccessStatusCode)
+                await ThrowForFailedResponseAsync(response, ct);
+            return await response.Content.ReadFromJsonAsync<CashfreeLink>(ct)
+                ?? throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Cashfree returned an empty link.");
+        }
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw ClassifyTransportException(ex, ct);
+        }
     }
 
     public static async Task<CashfreeLink> GetOrCreateLinkAsync(HttpClient client, string reference,
@@ -131,27 +307,34 @@ public sealed class PmsCashfreeSupport
         var existing = await FindLinkAsync(client, reference, ct);
         if (existing != null)
             return existing;
-        using var response = await client.PostAsJsonAsync("links", new
+        try
         {
-            link_id = reference,
-            link_amount = amount,
-            link_currency = "INR",
-            link_purpose = purpose,
-            link_partial_payments = false,
-            customer_details = customer,
-            link_meta = new { notify_url = webhookUrl, payment_methods = paymentMethods ?? "" },
-            link_notify = new { send_email = false, send_sms = false },
-            link_auto_reminders = false
-        }, ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            existing = await FindLinkAsync(client, reference, ct);
-            if (existing != null)
-                return existing;
-            response.EnsureSuccessStatusCode();
+            using var response = await client.PostAsJsonAsync("links", new
+            {
+                link_id = reference,
+                link_amount = amount,
+                link_currency = "INR",
+                link_purpose = purpose,
+                link_partial_payments = false,
+                customer_details = customer,
+                link_meta = new { notify_url = webhookUrl, payment_methods = paymentMethods ?? "" },
+                link_notify = new { send_email = false, send_sms = false },
+                link_auto_reminders = false
+            }, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                existing = await FindLinkAsync(client, reference, ct);
+                if (existing != null)
+                    return existing;
+                await ThrowForFailedResponseAsync(response, ct);
+            }
+            return await response.Content.ReadFromJsonAsync<CashfreeLink>(ct)
+                ?? throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Cashfree returned an empty link.");
         }
-        return await response.Content.ReadFromJsonAsync<CashfreeLink>(ct)
-            ?? throw new JsonException("Cashfree returned an empty link.");
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw ClassifyTransportException(ex, ct);
+        }
     }
 
     public string? WebhookUrl(string path) =>
