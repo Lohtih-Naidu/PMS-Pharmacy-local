@@ -24,7 +24,8 @@ import {
   formatExcelDate,
   readLocalSubBranches,
   matchesMedicineBranch,
-  clearLocalMedicinesCache
+  clearLocalMedicinesCache,
+  ensureMedicineCatalogReference
 } from '../../config/api'
 import './Medicines.css'
 
@@ -279,6 +280,8 @@ export default function Medicines() {
   const [category, setCategory] = useState('')
   const [dosageForm, setDosageForm] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [pageState, setPageState] = useState({ key: '', page: 1 })
+  const [pageSize, setPageSize] = useState(50)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(null)
@@ -530,6 +533,7 @@ export default function Medicines() {
         listMedicineCategories(),
         listMedicineDosageForms(),
         listMedicineStrengths(),
+        ensureMedicineCatalogReference(),
       ])
       setCategories(normalizeList(categoryResponse))
       setDosageForms(normalizeList(dosageResponse))
@@ -1130,6 +1134,20 @@ export default function Medicines() {
     }
   }
 
+  // Pagination over filtered medicines so large catalogues do not render thousands of DOM rows at once
+  const filterKey = `${deferredQuery}|${branchFilter}|${category}|${dosageForm}|${statusFilter}`
+  const activePage = pageState.key === filterKey ? pageState.page : 1
+  const totalPages = useMemo(
+    () => (pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredMedicines.length / pageSize))),
+    [filteredMedicines.length, pageSize]
+  )
+  const currentPage = Math.min(activePage, totalPages)
+  const paginatedMedicines = useMemo(() => {
+    if (pageSize === 'all') return filteredMedicines
+    const start = (currentPage - 1) * pageSize
+    return filteredMedicines.slice(start, start + pageSize)
+  }, [filteredMedicines, currentPage, pageSize])
+
   // Status Badge visual mapper
   const getStatusBadge = (medicine) => {
     const status = getStatus(medicine).toLowerCase()
@@ -1377,7 +1395,7 @@ export default function Medicines() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredMedicines.length ? filteredMedicines.map((medicine, index) => {
+                    {paginatedMedicines.length ? paginatedMedicines.map((medicine, index) => {
                       const medCode = medicine?.medicineCode || medicine?.MedicineCode || medicine?.code || medicine?.Code || '-'
                       const brand = medicine?.brandName || medicine?.BrandName || '-'
                       const pack = medicine?.packSize || medicine?.PackSize || '-'
@@ -1401,7 +1419,7 @@ export default function Medicines() {
 
                       return (
                         <tr key={getId(medicine) || index}>
-                          <td>{index + 1}</td>
+                          <td>{(pageSize === 'all' ? 0 : (currentPage - 1) * pageSize) + index + 1}</td>
                           <td><code>{medCode}</code></td>
                           <td>
                             <span style={{ display: 'inline-block', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: '#f0fdf4', color: '#166534', border: '1px solid #bbf7d0', whiteSpace: 'nowrap' }}>
@@ -1466,6 +1484,33 @@ export default function Medicines() {
                     )}
                   </tbody>
                 </table>
+                {filteredMedicines.length > 0 && (
+                  <div className="audit-footer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', padding: '12px 16px', borderTop: '1px solid #e2e8f0' }}>
+                    <span style={{ fontSize: '13px', color: '#64748b' }}>
+                      Showing {pageSize === 'all' ? 1 : (currentPage - 1) * pageSize + 1} to {pageSize === 'all' ? filteredMedicines.length : Math.min(currentPage * pageSize, filteredMedicines.length)} of {filteredMedicines.length} medicines
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <select
+                        value={String(pageSize)}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setPageSize(val === 'all' ? 'all' : Number(val))
+                          setPageState({ key: filterKey, page: 1 })
+                        }}
+                        aria-label="Medicines per page"
+                        style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                      >
+                        <option value="25">25 / page</option>
+                        <option value="50">50 / page</option>
+                        <option value="100">100 / page</option>
+                        <option value="all">All</option>
+                      </select>
+                      <button type="button" className="med-btn med-btn-secondary" disabled={currentPage <= 1} onClick={() => setPageState({ key: filterKey, page: Math.max(1, currentPage - 1) })}>Prev</button>
+                      <strong style={{ fontSize: '13px' }}>Page {currentPage} of {totalPages}</strong>
+                      <button type="button" className="med-btn med-btn-secondary" disabled={currentPage >= totalPages} onClick={() => setPageState({ key: filterKey, page: Math.min(totalPages, currentPage + 1) })}>Next</button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>

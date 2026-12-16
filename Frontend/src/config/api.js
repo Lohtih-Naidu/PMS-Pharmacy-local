@@ -1,4 +1,21 @@
-import medicineCatalogReference from '../data/medicineCatalogReference.json' with { type: 'json' }
+let medicineCatalogReference = null
+let medicineCatalogPromise = null
+
+export async function ensureMedicineCatalogReference() {
+  if (medicineCatalogReference) return medicineCatalogReference
+  if (!medicineCatalogPromise) {
+    medicineCatalogPromise = import('../data/medicineCatalogReference.json')
+      .then((mod) => {
+        medicineCatalogReference = mod?.default || mod || {}
+        return medicineCatalogReference
+      })
+      .catch(() => {
+        medicineCatalogReference = {}
+        return medicineCatalogReference
+      })
+  }
+  return medicineCatalogPromise
+}
 const DEFAULT_API_BASE_URL = 'https://fiddling-suitably-cusp.ngrok-free.dev'
 const DEFAULT_API_ASSET_BASE_URL = DEFAULT_API_BASE_URL
 
@@ -1154,12 +1171,28 @@ export function saveDeletedMedicineIds(ids) {
   }
 }
 
+let medicineCacheMemoKey = ''
+let medicineCacheMemoRaw = null
+let medicineCacheMemoData = null
+
 export function readMedicineCache() {
   try {
     const key = scopedKey(MEDICINE_CACHE_KEY)
+    if (medicineCacheMemoData && medicineCacheMemoKey === key) {
+      const raw = localStorage.getItem(key)
+      if (raw === medicineCacheMemoRaw) return medicineCacheMemoData
+      const parsed = raw ? JSON.parse(raw) : {}
+      medicineCacheMemoRaw = raw
+      medicineCacheMemoData = parsed
+      return parsed
+    }
     migrateLegacyCache(MEDICINE_CACHE_KEY, key)
     const raw = localStorage.getItem(key)
-    return raw ? JSON.parse(raw) : {}
+    const parsed = raw ? JSON.parse(raw) : {}
+    medicineCacheMemoKey = key
+    medicineCacheMemoRaw = raw
+    medicineCacheMemoData = parsed
+    return parsed
   } catch {
     return {}
   }
@@ -1168,7 +1201,11 @@ export function readMedicineCache() {
 function writeMedicineCache(cache) {
   try {
     const key = scopedKey(MEDICINE_CACHE_KEY)
-    localStorage.setItem(key, JSON.stringify(cache))
+    const raw = JSON.stringify(cache)
+    localStorage.setItem(key, raw)
+    medicineCacheMemoKey = key
+    medicineCacheMemoRaw = raw
+    medicineCacheMemoData = cache
   } catch {
     // ignore storage errors
   }
@@ -1422,6 +1459,7 @@ export function normalizeMedicineRecord(item) {
   const rawNameVal = item?.name || item?.Name || item?.medicineName || item?.MedicineName || item?.genericName || item?.GenericName || ''
   const codeKey = String(rawMedCode).trim().toLowerCase()
   const nameKey = String(rawNameVal).trim().toLowerCase()
+  if (medicineCatalogReference === null) void ensureMedicineCatalogReference()
   const ref = (typeof medicineCatalogReference === 'object' && medicineCatalogReference)
     ? (medicineCatalogReference[codeKey] || medicineCatalogReference[nameKey] || {})
     : {}
@@ -1718,9 +1756,56 @@ export async function syncDeletedMedicinesWithBackend() {
 }
 
 const medicineBranchChecks = new Map()
+const medicineBranchCache = new Map()
 const rejectedMedicineBranches = new Set()
+const BRANCH_CACHE_TTL_MS = 15000
+
+function clearBranchListCache() {
+  medicineBranchChecks.clear()
+  medicineBranchCache.clear()
+}
+
+function fetchPharmacyBranchesShared(token, pharmacyId, options = {}) {
+  const bypass = options?.force === true || options?.cache === 'no-store'
+  const key = JSON.stringify([token || '', String(pharmacyId || '')])
+  const now = Date.now()
+  if (!bypass) {
+    const cached = medicineBranchCache.get(key)
+    if (cached && now - cached.timestamp < BRANCH_CACHE_TTL_MS) {
+      return Promise.resolve(cached.response)
+    }
+    const existing = !options?.signal ? medicineBranchChecks.get(key) : null
+    if (existing) {
+      return existing.catch(() => fetchPharmacyBranchesShared(token, pharmacyId, { ...options, force: true }))
+    }
+  }
+
+  const req = request('pharmacy/branches' + queryString(pharmacyId ? { pharmacyId } : {}), {
+    authRole: 'pharmacyAdmin',
+    headers: {
+      ...(pharmacyId ? {
+        'X-Pharmacy-Id': String(pharmacyId),
+        'x-pharmacy-id': String(pharmacyId),
+        PharmacyId: String(pharmacyId),
+      } : {}),
+    },
+    ...options,
+  }).then((response) => {
+    medicineBranchCache.set(key, { response, timestamp: Date.now() })
+    return response
+  })
+
+  if (!bypass) {
+    medicineBranchChecks.set(key, req)
+    req.finally(() => {
+      if (medicineBranchChecks.get(key) === req) medicineBranchChecks.delete(key)
+    }).catch(() => { })
+  }
+  return req
+}
 
 async function validateMedicineBranch(params = {}) {
+  void ensureMedicineCatalogReference()
   const isPharmacist = params?.authRole === 'pharmacist' ||
     (typeof window !== 'undefined' && window.location.pathname.startsWith('/pharmacist')) ||
     readStoredToken('pharmacistToken') === authTokenFor('medicine')
@@ -1735,16 +1820,10 @@ async function validateMedicineBranch(params = {}) {
       : (context.branchId || '')
   }
 
-  const key = JSON.stringify([token, context.pharmacyId])
-  if (!medicineBranchChecks.has(key)) {
-    const check = request(`pharmacy/branches${queryString({ pharmacyId: context.pharmacyId })}`, {
-      // Branch discovery must not be constrained by the stale branch being checked.
-      tenantBranchId: '',
-    }).then(extractBranchesArray).catch(() => [])
-    medicineBranchChecks.set(key, check)
-    check.finally(() => medicineBranchChecks.delete(key)).catch(() => { })
-  }
-  const branches = (await medicineBranchChecks.get(key) || []).filter((branch) => {
+  const branches = await fetchPharmacyBranchesShared(token, context.pharmacyId, { tenantBranchId: '' })
+    .then(extractBranchesArray)
+    .catch(() => [])
+  const activeBranches = branches.filter((branch) => {
     const pharmacyId = branch.pharmacyId ?? branch.PharmacyId
     return (pharmacyId == null || String(pharmacyId) === context.pharmacyId)
       && branch.isActive !== false && branch.IsActive !== false
@@ -1754,10 +1833,10 @@ async function validateMedicineBranch(params = {}) {
   const idOf = (branch) => String(branch.branchId ?? branch.BranchId ?? branch.id ?? branch.Id ?? '')
   const explicit = params.branchId !== undefined && params.branchId !== null && params.branchId !== ''
   const requested = String(explicit ? params.branchId : context.branchId)
-  let selected = branches.find((branch) => idOf(branch) === requested)
+  let selected = activeBranches.find((branch) => idOf(branch) === requested)
   if (!selected && !explicit) {
-    selected = branches.find((branch) => branch.isMainBranch === true || branch.IsMainBranch === true)
-      || (branches.length === 1 ? branches[0] : null)
+    selected = activeBranches.find((branch) => branch.isMainBranch === true || branch.IsMainBranch === true)
+      || (activeBranches.length === 1 ? activeBranches[0] : null)
   }
   let branchId = selected && idOf(selected)
   if (!branchId || !/^\d+$/.test(branchId) || Number(branchId) <= 0) {
@@ -2288,16 +2367,16 @@ export function addInventoryStock(payload) {
   })
 }
 
-export function getLowStockInventory() {
-  return request('inventory/low-stock')
+export function getLowStockInventory(options = {}) {
+  return request('inventory/low-stock', options)
 }
 
-export function getNearExpiryInventory() {
-  return request('inventory/near-expiry')
+export function getNearExpiryInventory(options = {}) {
+  return request('inventory/near-expiry', options)
 }
 
-export function getOutOfStockInventory() {
-  return request('inventory/out-of-stock')
+export function getOutOfStockInventory(options = {}) {
+  return request('inventory/out-of-stock', options)
 }
 
 export function getMedicineStock(medicineId) {
@@ -2527,10 +2606,10 @@ export function normalizePurchaseOrder(po) {
   }
 }
 
-export async function listPurchaseOrders(params = {}) {
+export async function listPurchaseOrders(params = {}, options = {}) {
   let backendList = []
   try {
-    const res = await request(`purchase-orders${queryString(params)}`)
+    const res = await request(`purchase-orders${queryString(params)}`, options)
     const rawList = Array.isArray(res) ? res : (res?.data || res?.items || res?.orders || res?.results || [])
     if (Array.isArray(rawList)) {
       backendList = rawList.map(normalizePurchaseOrder)
@@ -2937,7 +3016,7 @@ export const pharmacistReturnsApi = {
   },
 }
 
-export const listStockTransfers = (params = {}) => request(`inventory/transfers${queryString(params)}`)
+export const listStockTransfers = (params = {}, options = {}) => request(`inventory/transfers${queryString(params)}`, options)
 export const createStockTransfer = async (payload) => {
   const quantity = Number(payload?.transferQuantity ?? payload?.quantity ?? payload?.qty ?? 1)
   const rawFromLoc = String(payload?.fromLocation || payload?.source || '').trim()
@@ -3067,7 +3146,7 @@ export function readLocalStockTransfers() {
 
 export function writeLocalStockTransfers() { }
 
-export const getPharmacyAlerts = () => request('pharmacy/alerts')
+export const getPharmacyAlerts = (options = {}) => request('pharmacy/alerts', options)
 export const getPharmacyAuditLogs = (params = {}) => request(`pharmacy/audit-logs${queryString(params)}`)
 export const getPharmacyDashboard = () => request('pharmacy/dashboard')
 export const getPharmacyPayments = (params = {}, options = {}) => request(`pharmacy/payments${queryString(params)}`, options)
@@ -3700,12 +3779,33 @@ export function changePharmacyAdminStatus(id, payload, options = {}) {
   })
 }
 
-export function getPharmacySuperAdminDashboard() {
-  return request('pharmacy-super-admin/dashboard')
+let superAdminDashCache = { token: '', data: null, ts: 0, promise: null }
+
+export function getPharmacySuperAdminDashboard(options = {}) {
+  const bypass = options?.force === true || options?.cache === 'no-store'
+  const token = authTokenFor('pharmacy-super-admin/dashboard', 'superAdmin') || ''
+  const now = Date.now()
+  if (!bypass && superAdminDashCache.token === token) {
+    if (superAdminDashCache.data && now - superAdminDashCache.ts < 10000) {
+      return Promise.resolve(superAdminDashCache.data)
+    }
+    if (superAdminDashCache.promise) return superAdminDashCache.promise
+  }
+  const req = request('pharmacy-super-admin/dashboard', options).then((res) => {
+    superAdminDashCache = { token, data: res, ts: Date.now(), promise: null }
+    return res
+  }).catch((err) => {
+    if (superAdminDashCache.promise === req) superAdminDashCache.promise = null
+    throw err
+  })
+  if (!bypass && !options?.signal) {
+    superAdminDashCache = { token, data: superAdminDashCache.token === token ? superAdminDashCache.data : null, ts: superAdminDashCache.token === token ? superAdminDashCache.ts : 0, promise: req }
+  }
+  return req
 }
 
-export function getPharmacySuperAdminDashboardAnalytics() {
-  return request('pharmacy-super-admin/dashboard')
+export function getPharmacySuperAdminDashboardAnalytics(options = {}) {
+  return getPharmacySuperAdminDashboard(options)
 }
 
 export function getPharmacySuperAdminDashboardExpiryAlerts() {
@@ -3725,11 +3825,19 @@ export function listHospitalBranches(hospitalId) {
 }
 
 export async function getPharmacySettings(options = {}) {
-  const saved = readStoredJson(scopedKey('pharmacySettings')) || readStoredJson('pharmacySettings') || {}
+  const { strictBackend = false, ...requestOptions } = options || {}
+  const saved = strictBackend ? {} : (readStoredJson(scopedKey('pharmacySettings')) || readStoredJson('pharmacySettings') || {})
   try {
-    const res = await request('pharmacy/settings', options)
+    const res = await request('pharmacy/settings', requestOptions)
     const data = res?.settings || res?.data?.settings || res?.data || res
     if (data && typeof data === 'object') {
+      if (strictBackend) {
+        return {
+          ...res,
+          data: { ...(res?.data || {}), settings: data },
+          settings: data,
+        }
+      }
       const nonNullSaved = Object.fromEntries(
         Object.entries(saved).filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
       )
@@ -3756,7 +3864,7 @@ export async function getPharmacySettings(options = {}) {
     }
     return res
   } catch (err) {
-    if (saved && Object.keys(saved).length > 0) {
+    if (!strictBackend && saved && Object.keys(saved).length > 0) {
       return { data: { settings: saved }, settings: saved }
     }
     throw err
@@ -3823,22 +3931,46 @@ export function cleanPharmacyAdminSettingsPayload(payload = {}) {
 }
 
 export async function updatePharmacySettings(payload, options = {}) {
+  const { strictBackend = false, ...requestOptions } = options || {}
   const fullPayload = cleanPharmacyAdminSettingsPayload(payload)
-  try {
-    localStorage.setItem('pharmacySettings', JSON.stringify(fullPayload))
-    sessionStorage.setItem('pharmacySettings', JSON.stringify(fullPayload))
-    const scoped = scopedKey('pharmacySettings')
-    localStorage.setItem(scoped, JSON.stringify(fullPayload))
-    sessionStorage.setItem(scoped, JSON.stringify(fullPayload))
-  } catch { }
+  if (!strictBackend) {
+    try {
+      localStorage.setItem('pharmacySettings', JSON.stringify(fullPayload))
+      sessionStorage.setItem('pharmacySettings', JSON.stringify(fullPayload))
+      const scoped = scopedKey('pharmacySettings')
+      localStorage.setItem(scoped, JSON.stringify(fullPayload))
+      sessionStorage.setItem(scoped, JSON.stringify(fullPayload))
+    } catch { }
+  }
 
   try {
-    return await request('pharmacy/settings', {
-      ...options,
+    const response = await request('pharmacy/settings', {
+      ...requestOptions,
       method: 'PUT',
       body: JSON.stringify(apiPayload(fullPayload)),
     })
+    if (strictBackend) {
+      // Cache only non-notification metadata if needed; never store notification flags as authoritative local fallback
+      const nonNotificationCache = {
+        ...fullPayload,
+        notifyLowStock: undefined,
+        lowStockNotificationsEnabled: undefined,
+        notifyExpiry: undefined,
+        expiryWarningAlertsEnabled: undefined,
+        notifyOrders: undefined,
+        orderTransferWarningsEnabled: undefined,
+      }
+      try {
+        localStorage.setItem('pharmacySettings', JSON.stringify(nonNotificationCache))
+        sessionStorage.setItem('pharmacySettings', JSON.stringify(nonNotificationCache))
+        const scoped = scopedKey('pharmacySettings')
+        localStorage.setItem(scoped, JSON.stringify(nonNotificationCache))
+        sessionStorage.setItem(scoped, JSON.stringify(nonNotificationCache))
+      } catch { }
+    }
+    return response
   } catch (err) {
+    if (strictBackend) throw err
     console.warn('Backend updatePharmacySettings unavailable, persisted locally:', err.message)
     return { success: true, settings: fullPayload }
   }
@@ -4057,7 +4189,32 @@ export const pharmacistPrescriptionApi = {
   bill: (payload) => pharmacistPrescriptionRequest('pharmacy/generate-bill', payload),
   pay: (payload) => recordManualCashPayment(payload),
 }
-export const getPharmacyAdminAuthPermissions = () => request('pharmacy-admin-auth/permissions', { authRole: 'pharmacyAdmin' })
+let adminPermissionsCache = { token: '', data: null, ts: 0, promise: null }
+
+export function getPharmacyAdminAuthPermissions(options = {}) {
+  const bypass = options?.force === true || options?.cache === 'no-store'
+  const token = authTokenFor('', 'pharmacyAdmin') || ''
+  const now = Date.now()
+  if (!bypass && adminPermissionsCache.token === token) {
+    if (adminPermissionsCache.data && now - adminPermissionsCache.ts < 30000) {
+      return Promise.resolve(adminPermissionsCache.data)
+    }
+    if (adminPermissionsCache.promise) return adminPermissionsCache.promise
+  }
+  const req = request('pharmacy-admin-auth/permissions', { authRole: 'pharmacyAdmin', ...options })
+    .then((res) => {
+      adminPermissionsCache = { token, data: res, ts: Date.now(), promise: null }
+      return res
+    })
+    .catch((err) => {
+      if (adminPermissionsCache.promise === req) adminPermissionsCache.promise = null
+      throw err
+    })
+  if (!bypass && !options?.signal) {
+    adminPermissionsCache = { token, data: adminPermissionsCache.token === token ? adminPermissionsCache.data : null, ts: adminPermissionsCache.token === token ? adminPermissionsCache.ts : 0, promise: req }
+  }
+  return req
+}
 export const getSuperAdminProfile = () => request('pharmacy-super-admin-auth/profile')
 export const getPharmacyPrescriptions = (params = {}, options = {}) => request(`pharmacy/prescriptions${queryString(params)}`, { cache: 'no-store', ...options, authRole: resolvePharmacyRole(options) })
 export const getPharmacyDispensingOverview = (params = {}, options = {}) => request(`pharmacy/dispensing${queryString(params)}`, { cache: 'no-store', ...options, authRole: resolvePharmacyRole(options) })
@@ -4121,17 +4278,21 @@ export const listPharmacyBranches = async (params = {}, options = {}) => {
   try {
     const tenant = pharmacyTenantContext()
     const pharmacyId = params.pharmacyId || params.PharmacyId || tenant.pharmacyId
-    const response = await request('pharmacy/branches' + queryString({ ...params, ...(pharmacyId ? { pharmacyId } : {}) }), {
-      authRole: 'pharmacyAdmin',
-      headers: {
-        ...(pharmacyId ? {
-          'X-Pharmacy-Id': String(pharmacyId),
-          'x-pharmacy-id': String(pharmacyId),
-          PharmacyId: String(pharmacyId),
-        } : {}),
-      },
-      ...options,
-    })
+    const token = authTokenFor('', 'pharmacyAdmin') || ''
+    const hasExtraParams = Object.keys(params || {}).some((k) => k !== 'pharmacyId' && k !== 'PharmacyId' && params[k] !== undefined && params[k] !== null && params[k] !== '')
+    const response = !hasExtraParams
+      ? await fetchPharmacyBranchesShared(token, pharmacyId, options)
+      : await request('pharmacy/branches' + queryString({ ...params, ...(pharmacyId ? { pharmacyId } : {}) }), {
+          authRole: 'pharmacyAdmin',
+          headers: {
+            ...(pharmacyId ? {
+              'X-Pharmacy-Id': String(pharmacyId),
+              'x-pharmacy-id': String(pharmacyId),
+              PharmacyId: String(pharmacyId),
+            } : {}),
+          },
+          ...options,
+        })
     const apiBranches = extractBranchesArray(response)
     const apiIds = new Set(apiBranches.map((b) => String(b?._id || b?.id || b?.branchId || '')).filter(Boolean))
     const merged = [...apiBranches, ...localBranches.filter((b) => !apiIds.has(String(b?._id || b?.id || b?.branchId || '')))]
@@ -4158,6 +4319,7 @@ export const createPharmacyBranch = async (payload = {}) => {
       } : {}),
     },
   })
+  clearBranchListCache()
   const created = response?.branch || response?.data?.branch || response?.data || response || {}
   const id = created?.branchId || created?.BranchId || created?.id || created?._id || response?.branchId || response?.id || `sub_${Date.now()}`
   const record = {
@@ -4190,6 +4352,7 @@ export const updatePharmacyBranch = async (id, payload) => {
     method: 'PUT',
     body: JSON.stringify(cleanPayload),
   })
+  clearBranchListCache()
   const updated = response?.branch || response?.data?.branch || response?.data || response || {}
   const current = readLocalSubBranches()
   const idx = current.findIndex((b) => String(b?._id || b?.id || b?.branchId) === String(id))
@@ -4203,6 +4366,7 @@ export const updatePharmacyBranch = async (id, payload) => {
 export const deletePharmacyBranch = async (id) => {
   const current = readLocalSubBranches().filter((b) => String(b?._id || b?.id || b?.branchId) !== String(id))
   writeLocalSubBranches(current)
+  clearBranchListCache()
   return await request(replacePathParams('pharmacy/branches/{id}', { id }), { authRole: 'pharmacyAdmin', method: 'DELETE' })
 }
 
@@ -4213,6 +4377,7 @@ export const changePharmacyBranchStatus = async (id, payload) => {
     method: 'PATCH',
     body: JSON.stringify({ isActive, IsActive: isActive }),
   })
+  clearBranchListCache()
   const current = readLocalSubBranches().map((b) =>
     String(b?._id || b?.id || b?.branchId) === String(id)
       ? { ...b, status: isActive ? 'Active' : 'Inactive', isActive }

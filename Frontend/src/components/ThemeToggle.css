@@ -17,7 +17,7 @@
 [data-pms-theme] .branch-summary-4grid .stat-card-redesign:hover { border-color:var(--pms-accent)!important; box-shadow:0 8px 22px color-mix(in srgb,var(--pms-accent) 18%,transparent)!important; }
 [data-pms-theme] .reference-stats-three .stat-arrow-btn { background:color-mix(in srgb,var(--pms-accent) 12%,var(--pms-surface))!important; color:var(--pms-accent-strong)!important; }
 [data-pms-theme] .pms-landing { background:var(--pms-page-gradient)!important; }
-[data-pms-theme] .pms-hero { background-image:linear-gradient(90deg,color-mix(in srgb,var(--pms-page-bg) 82%,var(--pms-accent) 18%),color-mix(in srgb,var(--pms-page-bg) 58%,transparent)),url('/pms-pharmacy-background.png')!important; }
+[data-pms-theme] .pms-hero { background-image:linear-gradient(90deg,color-mix(in srgb,var(--pms-page-bg) 82%,var(--pms-accent) 18%),color-mix(in srgb,var(--pms-page-bg) 58%,transparent)),url('/pms-pharmacy-background.webp')!important; }
 [data-pms-theme] .auth-bg { opacity:.9; }
 [data-pms-theme] .auth-veil { background:linear-gradient(90deg,color-mix(in srgb,var(--pms-page-bg) 76%,var(--pms-accent) 24%),color-mix(in srgb,var(--pms-page-bg) 42%,transparent) 55%,color-mix(in srgb,var(--pms-sidebar) 56%,transparent))!important; }
 [data-pms-theme] .pms-landing .pms-roles { background:linear-gradient(120deg,color-mix(in srgb,var(--pms-accent) 9%,white),var(--pms-page-bg)); }

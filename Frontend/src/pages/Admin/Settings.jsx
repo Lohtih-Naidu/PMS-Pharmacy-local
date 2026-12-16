@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import { LANGUAGES, setLanguage, useLanguage } from '../../i18n/language'
 import AdminLayout from './AdminLayout'
@@ -97,26 +98,49 @@ function getInitialSettings() {
     paymentTerms: saved.paymentTerms || 'Due on Receipt',
     businessHours: saved.businessHours || '9:00 AM - 10:00 PM',
     lowStockThreshold: String(saved.lowStockThreshold ?? '10'),
-    expiryAlertDays: String(saved.expiryAlertDays ?? saved.expiryAlertHorizonDays ?? '90'),
+    expiryAlertDays: String(saved.expiryAlertDays ?? saved.expiryAlertHorizonDays ?? '30'),
     stockManagement: saved.stockManagement ?? saved.stockManagementEnabled ?? true,
     batchTracking: saved.batchTracking ?? saved.batchExpiryTrackingEnabled ?? true,
     maxDiscount: String(saved.maxDiscount ?? saved.maximumAllowedDiscount ?? '10'),
     invoiceSettings: saved.invoiceSettings ?? saved.salesInvoiceDetails ?? 'Show Tax Details',
     autoReorder: saved.autoReorder ?? saved.automaticReorderingEnabled ?? false,
     returnWindowDays: String(saved.returnWindowDays ?? '7'),
-    notifyLowStock: saved.notifyLowStock ?? saved.lowStockNotificationsEnabled ?? true,
-    notifyExpiry: saved.notifyExpiry ?? saved.expiryWarningAlertsEnabled ?? true,
-    notifyOrders: saved.notifyOrders ?? saved.orderTransferWarningsEnabled ?? true,
-    ...saved,
+    // Notification settings must come authoritatively from backend GET /api/pharmacy/settings
+    notifyLowStock: true,
+    notifyExpiry: true,
+    notifyOrders: true,
   }
+}
+
+function getAuthenticatedAdminEmail() {
+  const user = readStoredValue('pharmacyAdminUser') || {}
+  const assignment = readStoredValue('pharmacyAdminAssignment') || {}
+  const pending = readStoredValue('__pms_admin_pending_auth') || {}
+  return firstValue(
+    user?.email,
+    user?.emailAddress,
+    assignment?.adminEmail,
+    assignment?.email,
+    pending?.email
+  ) || ''
 }
 
 export default function Settings() {
   const { showToast } = useToast()
+  const location = useLocation()
   const language = useLanguage()
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [activeTab, setActiveTab] = useState(0)
+  const [settingsFeedback, setSettingsFeedback] = useState({ type: '', message: '' })
+  const [backendSettingsLoaded, setBackendSettingsLoaded] = useState(false)
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const tabParam = new URLSearchParams(window?.location?.search || '').get('tab')
+      if (tabParam === 'notifications') return 4
+      if (tabParam === 'inventory') return 2
+    } catch {}
+    return 0
+  })
   const [paymentLoading, setPaymentLoading] = useState(false)
   const [paymentConfigured, setPaymentConfigured] = useState(false)
   const [paymentSaving, setPaymentSaving] = useState(false)
@@ -133,6 +157,17 @@ export default function Settings() {
   const [paymentFeedback, setPaymentFeedback] = useState('')
   
   const [settings, setSettings] = useState(getInitialSettings)
+
+  const adminRecipientEmail = useMemo(
+    () => getAuthenticatedAdminEmail() || settings.email || '',
+    [settings.email]
+  )
+
+  useEffect(() => {
+    const tabParam = new URLSearchParams(location.search || '').get('tab')
+    if (tabParam === 'notifications') setActiveTab(4)
+    else if (tabParam === 'inventory') setActiveTab(2)
+  }, [location.search])
 
   useEffect(() => {
     loadSettings()
@@ -185,6 +220,7 @@ export default function Settings() {
 
   async function loadSettings() {
     setLoading(true)
+    setSettingsFeedback({ type: '', message: '' })
     try {
       const scopedSettingsKey = typeof scopedKey === 'function' ? scopedKey('pharmacySettings') : null
       const savedScoped = scopedSettingsKey ? readStoredValue(scopedSettingsKey) : null
@@ -192,27 +228,44 @@ export default function Settings() {
       const savedLocal = (savedScoped && typeof savedScoped === 'object') ? savedScoped : ((savedGlobal && typeof savedGlobal === 'object') ? savedGlobal : {})
 
       let backendSettings = null
+      let backendLoadError = null
       try {
-        const response = await getPharmacySettings()
+        const response = await getPharmacySettings({ strictBackend: true })
         backendSettings = response
       } catch (apiError) {
-        console.log('Backend settings API failed/unavailable, using local settings:', apiError.message)
+        backendLoadError = apiError
       }
 
       if (backendSettings) {
+        setBackendSettingsLoaded(true)
         const { mapped } = normalizeBackendSettings(backendSettings)
         const nonNullMapped = Object.fromEntries(
           Object.entries(mapped).filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
         )
-        const nonNullSavedLocal = Object.fromEntries(
-          Object.entries(savedLocal).filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+        const nonNotificationLocal = Object.fromEntries(
+          Object.entries(savedLocal).filter(([key, value]) =>
+            !['notifyLowStock', 'notifyExpiry', 'notifyOrders', 'lowStockNotificationsEnabled', 'expiryWarningAlertsEnabled', 'orderTransferWarningsEnabled'].includes(key) &&
+            value !== undefined && value !== null && String(value).trim() !== ''
+          )
         )
         setSettings((prev) => ({
           ...prev,
-          ...nonNullSavedLocal,
+          ...nonNotificationLocal,
           ...nonNullMapped,
+          notifyLowStock: mapped.notifyLowStock ?? true,
+          notifyExpiry: mapped.notifyExpiry ?? true,
+          notifyOrders: mapped.notifyOrders ?? true,
+          ...(mapped.expiryAlertDays !== undefined ? { expiryAlertDays: String(mapped.expiryAlertDays) } : {}),
+          ...(mapped.lowStockThreshold !== undefined ? { lowStockThreshold: String(mapped.lowStockThreshold) } : {}),
         }))
       } else {
+        setBackendSettingsLoaded(false)
+        if (backendLoadError) {
+          setSettingsFeedback({
+            type: 'error',
+            message: backendLoadError.message || 'Unable to load settings from the backend server.',
+          })
+        }
         const user = readStoredValue('pharmacyAdminUser') || {}
         const assignment = readStoredValue('pharmacyAdminAssignment') || {}
         const isAssigned = Boolean(assignment?.isPharmacyAssigned || user?.isPharmacyAssigned || assignment?.pharmacyId || user?.pharmacyId)
@@ -240,7 +293,6 @@ export default function Settings() {
           licenseNumber: savedLocal.licenseNumber || prev.licenseNumber,
           gstNumber: savedLocal.gstNumber || prev.gstNumber,
           status: savedLocal.status || savedLocal.pharmacyStatus || assignment?.status || prev.status,
-          ...savedLocal,
         }))
       }
     } finally {
@@ -306,19 +358,45 @@ export default function Settings() {
     }
 
     try {
-      await updatePharmacySettings(payload)
-      showToast('Settings saved successfully!')
+      setSettingsFeedback({ type: '', message: '' })
+      await updatePharmacySettings(payload, { strictBackend: true })
+      setBackendSettingsLoaded(true)
+      setSettingsFeedback({
+        type: 'success',
+        message: activeTab === 4
+          ? 'Notification settings saved to the backend successfully.'
+          : 'Pharmacy settings saved successfully.',
+      })
+      showToast(
+        activeTab === 4
+          ? 'Notification settings saved successfully.'
+          : 'Settings saved successfully!'
+      )
     } catch (error) {
-      console.log('Backend settings save error, saved locally:', error.message)
-      showToast('Settings saved successfully!')
-    } finally {
-      // 1. Dual-write to global and tenant-scoped pharmacySettings
+      const errorMessage = error?.message || 'Unable to save settings to the backend server.'
+      setSettingsFeedback({ type: 'error', message: errorMessage })
+      showToast(errorMessage, 'error')
+      setSaving(false)
+      return
+    }
+
+    try {
+      // Persist non-notification tenant display metadata cleanly; notification toggles remain backend-authoritative
+      const cachePayload = {
+        ...payload,
+        notifyLowStock: undefined,
+        lowStockNotificationsEnabled: undefined,
+        notifyExpiry: undefined,
+        expiryWarningAlertsEnabled: undefined,
+        notifyOrders: undefined,
+        orderTransferWarningsEnabled: undefined,
+      }
       try {
-        localStorage.setItem('pharmacySettings', JSON.stringify(payload))
-        sessionStorage.setItem('pharmacySettings', JSON.stringify(payload))
+        localStorage.setItem('pharmacySettings', JSON.stringify(cachePayload))
+        sessionStorage.setItem('pharmacySettings', JSON.stringify(cachePayload))
         if (typeof scopedKey === 'function') {
-          localStorage.setItem(scopedKey('pharmacySettings'), JSON.stringify(payload))
-          sessionStorage.setItem(scopedKey('pharmacySettings'), JSON.stringify(payload))
+          localStorage.setItem(scopedKey('pharmacySettings'), JSON.stringify(cachePayload))
+          sessionStorage.setItem(scopedKey('pharmacySettings'), JSON.stringify(cachePayload))
         }
       } catch {}
 
@@ -460,7 +538,7 @@ export default function Settings() {
         window.dispatchEvent(new StorageEvent('storage', { key: 'pharmacyAdminAssignment' }))
         window.dispatchEvent(new StorageEvent('storage', { key: 'pms_admin_pharmacies_list' }))
       } catch {}
-
+    } finally {
       setSaving(false)
     }
   }
@@ -907,58 +985,161 @@ export default function Settings() {
               </section>}
 
               {/* Card 5: Notification Settings */}
-              {activeTab === 4 && <section className="settings-section-card" role="tabpanel" id="settings-panel-4" aria-labelledby="settings-tab-4" tabIndex={0}>
+              {activeTab === 4 && <section className="settings-section-card admin-notif-settings" role="tabpanel" id="settings-panel-4" aria-labelledby="settings-tab-4" tabIndex={0}>
                 <h2>
                   <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
                   Notification Settings
                 </h2>
-                <div className="settings-toggle-group">
-                  <div className="settings-toggle-row">
-                    <div className="settings-toggle-info">
-                      <label htmlFor="toggle-low-stock-alert">Low Stock Notifications <span className="req-star" style={{ color: '#ef4444', marginLeft: '3px' }}>*</span></label>
-                      <p>Send daily email alerts for items running low</p>
-                    </div>
-                    <label className="settings-switch">
-                      <input 
-                        id="toggle-low-stock-alert"
-                        type="checkbox" 
-                        checked={settings.notifyLowStock} 
-                        onChange={(e) => handleChange('notifyLowStock', e.target.checked)} 
-                      />
-                      <span className="settings-slider"></span>
-                    </label>
+
+                <div className="admin-notif-meta-grid">
+                  <div className="admin-notif-recipient-box">
+                    <span className="admin-notif-meta-label">Registered Admin Notification Recipient</span>
+                    <strong className="admin-notif-meta-value" translate="no">
+                      {adminRecipientEmail || 'No authenticated email available on this admin profile'}
+                    </strong>
+                    <small className="admin-notif-meta-hint">
+                      Resolved from your authenticated Admin profile. Email delivery toggles below require backend email preference &amp; outbox support before activation.
+                    </small>
                   </div>
-                  <div className="settings-toggle-row">
-                    <div className="settings-toggle-info">
-                      <label htmlFor="toggle-expiry-alert">Expiry Warning Alerts <span className="req-star" style={{ color: '#ef4444', marginLeft: '3px' }}>*</span></label>
-                      <p>Notify when batches are approaching their expiry horizon</p>
+
+                  <div className="admin-notif-threshold-box">
+                    <div className="settings-form-group">
+                      <label htmlFor="notif-expiry-horizon">Expiry Warning Period (Days) <span className="req-star">*</span></label>
+                      <select
+                        id="notif-expiry-horizon"
+                        value={['7', '15', '30', '60', '90'].includes(String(settings.expiryAlertDays)) ? String(settings.expiryAlertDays) : '30'}
+                        onChange={(e) => handleChange('expiryAlertDays', e.target.value)}
+                      >
+                        <option value="7">7 Days</option>
+                        <option value="15">15 Days</option>
+                        <option value="30">30 Days</option>
+                        <option value="60">60 Days</option>
+                        <option value="90">90 Days</option>
+                      </select>
+                      <small className="admin-notif-meta-hint">
+                        Synced with Inventory Settings · Low stock threshold: {settings.lowStockThreshold || '10'} units
+                      </small>
                     </div>
-                    <label className="settings-switch">
-                      <input 
-                        id="toggle-expiry-alert"
-                        type="checkbox" 
-                        checked={settings.notifyExpiry} 
-                        onChange={(e) => handleChange('notifyExpiry', e.target.checked)} 
-                      />
-                      <span className="settings-slider"></span>
-                    </label>
-                  </div>
-                  <div className="settings-toggle-row">
-                    <div className="settings-toggle-info">
-                      <label htmlFor="toggle-order-alert">Order & Transfer Warnings <span className="req-star" style={{ color: '#ef4444', marginLeft: '3px' }}>*</span></label>
-                      <p>Send in-app notifications on stock transfer completions</p>
-                    </div>
-                    <label className="settings-switch">
-                      <input 
-                        id="toggle-order-alert"
-                        type="checkbox" 
-                        checked={settings.notifyOrders} 
-                        onChange={(e) => handleChange('notifyOrders', e.target.checked)} 
-                      />
-                      <span className="settings-slider"></span>
-                    </label>
                   </div>
                 </div>
+
+                {!backendSettingsLoaded && settingsFeedback.type === 'error' ? (
+                  <div className="admin-notif-banner is-error" role="alert">
+                    <span>{settingsFeedback.message}</span>
+                    <button type="button" className="admin-payment-secondary" onClick={loadSettings}>Retry Load</button>
+                  </div>
+                ) : null}
+
+                {backendSettingsLoaded && settingsFeedback.message ? (
+                  <div className={`admin-notif-banner ${settingsFeedback.type === 'error' ? 'is-error' : 'is-success'}`} role="status">
+                    <span>{settingsFeedback.message}</span>
+                  </div>
+                ) : null}
+
+                <div className="admin-notif-matrix" role="region" aria-label="Notification category preferences">
+                  <div className="admin-notif-matrix-head">
+                    <span>Notification Category</span>
+                    <span>In-App Alerts</span>
+                    <span>Email Notifications</span>
+                  </div>
+
+                  {[
+                    {
+                      id: 'low-stock',
+                      title: 'Low Stock Notifications',
+                      description: `Alert when available stock drops to or below the configured reorder / low-stock threshold (${settings.lowStockThreshold || '10'} units).`,
+                      inAppSupported: true,
+                      inAppChecked: Boolean(settings.notifyLowStock),
+                      onInAppChange: (checked) => handleChange('notifyLowStock', checked),
+                      inAppNote: 'Persisted in backend (LowStockNotificationsEnabled)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                    {
+                      id: 'out-of-stock',
+                      title: 'Out of Stock Notifications',
+                      description: 'Critical alert when available stock reaches zero.',
+                      inAppSupported: false,
+                      inAppChecked: false,
+                      inAppNote: 'Backend setting field pending (out-of-stock alerts still display via live inventory endpoint)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                    {
+                      id: 'near-expiry',
+                      title: 'Near Expiry Alerts',
+                      description: `Alert when active batches fall within the ${settings.expiryAlertDays || '30'}-day expiry warning period.`,
+                      inAppSupported: true,
+                      inAppChecked: Boolean(settings.notifyExpiry),
+                      onInAppChange: (checked) => handleChange('notifyExpiry', checked),
+                      inAppNote: 'Persisted in backend (ExpiryWarningAlertsEnabled)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                    {
+                      id: 'expired-medicine',
+                      title: 'Expired Medicine Alerts',
+                      description: 'Critical alert for medicine batches past their expiration date.',
+                      inAppSupported: false,
+                      inAppChecked: false,
+                      inAppNote: 'Backend setting field pending (expired batches still display via live inventory endpoint)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                    {
+                      id: 'purchase-order',
+                      title: 'Purchase Order Warnings',
+                      description: 'Warnings for overdue, pending, or updated supplier purchase orders.',
+                      inAppSupported: true,
+                      inAppChecked: Boolean(settings.notifyOrders),
+                      onInAppChange: (checked) => handleChange('notifyOrders', checked),
+                      inAppNote: 'Persisted via shared backend setting (OrderTransferWarningsEnabled)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                    {
+                      id: 'stock-transfer',
+                      title: 'Stock Transfer Warnings',
+                      description: 'Warnings for delayed, cancelled, dispatched, or received branch stock transfers.',
+                      inAppSupported: true,
+                      inAppChecked: Boolean(settings.notifyOrders),
+                      onInAppChange: (checked) => handleChange('notifyOrders', checked),
+                      inAppNote: 'Persisted via shared backend setting (OrderTransferWarningsEnabled)',
+                      emailNote: 'Backend email preference & outbox API pending',
+                    },
+                  ].map((row) => (
+                    <div className="admin-notif-matrix-row" key={row.id}>
+                      <div className="admin-notif-row-copy">
+                        <strong>{row.title}</strong>
+                        <p>{row.description}</p>
+                      </div>
+
+                      <div className="admin-notif-channel-cell">
+                        <label className="settings-switch" aria-label={`${row.title} In-App Alerts`}>
+                          <input
+                            id={`toggle-${row.id}-inapp`}
+                            type="checkbox"
+                            checked={row.inAppChecked}
+                            disabled={!row.inAppSupported}
+                            onChange={(e) => row.onInAppChange?.(e.target.checked)}
+                          />
+                          <span className="settings-slider"></span>
+                        </label>
+                        <small className={row.inAppSupported ? 'is-supported' : 'is-pending'}>{row.inAppNote}</small>
+                      </div>
+
+                      <div className="admin-notif-channel-cell">
+                        <label className="settings-switch" aria-label={`${row.title} Email Notifications`}>
+                          <input
+                            id={`toggle-${row.id}-email`}
+                            type="checkbox"
+                            checked={false}
+                            disabled
+                            readOnly
+                          />
+                          <span className="settings-slider"></span>
+                        </label>
+                        <small className="is-pending">{row.emailNote}</small>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
                 <div className="settings-save-bar">
                   <button type="submit" disabled={saving}>
                     {saving ? 'Saving Changes...' : 'Save Settings'}

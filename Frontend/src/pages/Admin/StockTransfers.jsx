@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
 import AdminLayout from './AdminLayout'
@@ -15,10 +16,12 @@ import {
   readLocalStockTransfers,
   writeLocalStockTransfers,
   listMedicines,
-  readLocalMedicines
+  readLocalMedicines,
+  ensureMedicineCatalogReference
 } from '../../config/api'
-import medicineCatalogReference from '../../data/medicineCatalogReference.json'
 import './StockTransfers.css'
+
+let loadedMedicineCatalogReference = null
 
 const normalizeList = (response) => {
   if (Array.isArray(response)) return response
@@ -81,8 +84,8 @@ function resolveMedicineBatch(m, index = 0, fallbackTransferItems = []) {
   } catch {}
 
   // 4. Check medicineCatalogReference
-  if (medicineCatalogReference && typeof medicineCatalogReference === 'object') {
-    const ref = (codeKey && medicineCatalogReference[codeKey]) || (nameKey && medicineCatalogReference[nameKey])
+  if (loadedMedicineCatalogReference && typeof loadedMedicineCatalogReference === 'object') {
+    const ref = (codeKey && loadedMedicineCatalogReference[codeKey]) || (nameKey && loadedMedicineCatalogReference[nameKey])
     if (ref?.batchNumber && String(ref.batchNumber).trim()) {
       return String(ref.batchNumber).trim()
     }
@@ -331,6 +334,7 @@ export function getPharmacyBranchOptions(remoteBranches = []) {
 
 export default function StockTransfers() {
   const { showToast } = useToast()
+  const location = useLocation()
   const [items, setItems] = useState(() => {
     try {
       const local = readLocalStockTransfers()
@@ -341,7 +345,16 @@ export default function StockTransfers() {
   })
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(() => {
+    const params = new URLSearchParams(location.search || '')
+    return params.get('search') || params.get('transfer') || ''
+  })
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '')
+    const querySearch = params.get('search') || params.get('transfer')
+    if (querySearch) setSearch(querySearch)
+  }, [location.search])
 
   // Modal states
   const [viewingItem, setViewineItem] = useState(null)
@@ -419,8 +432,18 @@ export default function StockTransfers() {
   useEffect(() => {
     let active = true
     async function loadInitialData() {
+      const [branchResult, medResult, catalogResult] = await Promise.allSettled([
+        listPharmacyBranches(),
+        listMedicines(),
+        ensureMedicineCatalogReference(),
+      ])
+
+      if (catalogResult.status === 'fulfilled' && catalogResult.value) {
+        loadedMedicineCatalogReference = catalogResult.value
+      }
+
       try {
-        const res = await listPharmacyBranches()
+        const res = branchResult.status === 'fulfilled' ? branchResult.value : null
         const list = res?.branches || res?.data || []
         const localSubs = typeof readLocalSubBranches === 'function' ? readLocalSubBranches() : []
         const combinedBranches = [...(Array.isArray(list) ? list : [])]
@@ -452,7 +475,7 @@ export default function StockTransfers() {
       } catch {}
 
       try {
-        const medRes = await listMedicines()
+        const medRes = medResult.status === 'fulfilled' ? medResult.value : null
         const medList = normalizeList(medRes)
         const localImported = loadAllMedicineRecords()
         const combined = [...localImported]
@@ -689,8 +712,8 @@ export default function StockTransfers() {
     } catch {}
 
     // 4. From medicineCatalogReference (standard catalog batches)
-    if (medicineCatalogReference && typeof medicineCatalogReference === 'object') {
-      Object.values(medicineCatalogReference).forEach((ref) => {
+    if (loadedMedicineCatalogReference && typeof loadedMedicineCatalogReference === 'object') {
+      Object.values(loadedMedicineCatalogReference).forEach((ref) => {
         if (ref?.batchNumber && ref?.name) {
           addBatch(ref.batchNumber, ref.name, ref.expiryDate, ref.quantity, 'catalog')
         }
