@@ -59,13 +59,15 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
     private readonly IWebHostEnvironment _environment;
     private readonly PharmacyInvoiceFinalizationService _invoiceService;
     private readonly IPharmacyRealtimeNotifier _realtime;
+    private readonly ILogger<PharmacyGatewayPaymentsController> _logger;
     public PharmacyGatewayPaymentsController(
         AppDbContext db,
         PharmacyWorkflowAccess access,
         PmsCashfreeSupport cashfree,
         IWebHostEnvironment environment,
         PharmacyInvoiceFinalizationService invoiceService,
-        IPharmacyRealtimeNotifier realtime)
+        IPharmacyRealtimeNotifier realtime,
+        ILogger<PharmacyGatewayPaymentsController> logger)
     {
         _db = db;
         _access = access;
@@ -73,6 +75,7 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         _environment = environment;
         _invoiceService = invoiceService;
         _realtime = realtime;
+        _logger = logger;
     }
 
     private async Task<(PharmacyBill? Bill, int UserId, string? Error)> BillAccess(int billId, string permission = "View")
@@ -136,7 +139,10 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         {
             try
             {
-                using var client = _cashfree.Client(sharedSettings);
+                var (version, resolveError) = await ResolveAttemptContextAsync(attempt, ct);
+                if (version == null || resolveError != null)
+                    return attempt;
+                using var client = _cashfree.Client(version);
                 var order = await PmsCashfreeOrders.FindAsync(client, attempt.CashfreeOrderId, ct);
                 if (order != null)
                 {
@@ -237,33 +243,69 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
     [HttpGet("bills/{billId:int}/invoice-pdf")]
     public async Task<IActionResult> InvoicePdf(int billId, CancellationToken ct)
     {
+        var traceId = HttpContext.TraceIdentifier;
+        if (billId <= 0)
+            return BadRequest(new { message = "Invalid bill identifier.", traceId });
+
         var (bill, _, error) = await BillAccess(billId);
-        if (error != null) return StatusCode(error == "Bill not found." ? 404 : 403, new { message = error });
+        if (error != null)
+            return StatusCode(error == "Bill not found." ? 404 : 403, new { message = error, traceId });
 
-        var snapshot = await _db.PharmacyInvoiceSnapshots.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.BillId == billId && x.PharmacyId == bill!.PharmacyId && x.BranchId == bill.BranchId, ct);
-
-        byte[] bytes;
-        string fileName;
-        if (snapshot is not null)
+        try
         {
-            bytes = await _invoiceService.RenderFinalizedPdfAsync(snapshot, ct);
-            var safeInv = System.Text.RegularExpressions.Regex.Replace(snapshot.InvoiceNumber, @"[^A-Za-z0-9_-]", "-");
-            fileName = $"invoice-{safeInv}.pdf";
-        }
-        else
-        {
-            var pharmacy = await _db.Pharmacies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PharmacyId, ct);
-            var branch = await _db.Branches.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.BranchId, ct);
-            var patient = await _db.Patients.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PatientId && x.PharmacyId == bill.PharmacyId, ct);
-            var items = await _db.PharmacyBillItems.AsNoTracking().Where(x => x.PharmacyBillId == billId).ToListAsync(ct);
-            var paid = await NetPaid(bill!);
-            bytes = PharmacyInvoiceFinalizationService.RenderDraftPdf(bill!, pharmacy, branch, patient, items, paid);
-            fileName = $"draft-bill-{billId}.pdf";
-        }
+            var snapshot = await _db.PharmacyInvoiceSnapshots.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.BillId == billId && x.PharmacyId == bill!.PharmacyId && x.BranchId == bill.BranchId, ct);
 
-        Response.Headers["Cache-Control"] = "no-store, private";
-        return File(bytes, "application/pdf", fileName);
+            byte[] bytes;
+            string fileName;
+            if (snapshot is not null)
+            {
+                bytes = await _invoiceService.RenderFinalizedPdfAsync(snapshot, ct);
+                var safeInv = System.Text.RegularExpressions.Regex.Replace(snapshot.InvoiceNumber, @"[^A-Za-z0-9_-]", "-");
+                fileName = $"invoice-{safeInv}.pdf";
+            }
+            else
+            {
+                var pharmacy = await _db.Pharmacies.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PharmacyId, ct);
+                var branch = await _db.Branches.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.BranchId, ct);
+                var patient = await _db.Patients.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bill!.PatientId && x.PharmacyId == bill.PharmacyId, ct);
+                var items = await _db.PharmacyBillItems.AsNoTracking().Where(x => x.PharmacyBillId == billId).ToListAsync(ct);
+                var paid = await NetPaid(bill!);
+                bytes = PharmacyInvoiceFinalizationService.RenderDraftPdf(bill!, pharmacy, branch, patient, items, paid);
+                fileName = $"draft-bill-{billId}.pdf";
+            }
+
+            if (bytes.Length < 5 || bytes[0] != (byte)'%' || bytes[1] != (byte)'P' || bytes[2] != (byte)'D' || bytes[3] != (byte)'F' || bytes[4] != (byte)'-')
+            {
+                _logger.LogError("Invoice PDF renderer produced invalid output for BillId={BillId}, PharmacyId={PharmacyId}, BranchId={BranchId}, TraceId={TraceId}",
+                    billId, bill!.PharmacyId, bill.BranchId, traceId);
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Invoice PDF generation failed.", traceId });
+            }
+
+            Response.Headers.CacheControl = "no-store, private";
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            Response.Headers["X-Request-Id"] = traceId;
+            return File(bytes, "application/pdf", fileName);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex)
+        {
+            _logger.LogError(ex, "Database error while rendering invoice PDF for BillId={BillId}, PharmacyId={PharmacyId}, BranchId={BranchId}, TraceId={TraceId}",
+                billId, bill!.PharmacyId, bill.BranchId, traceId);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { message = "Invoice data service is temporarily unavailable.", traceId });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error rendering invoice PDF for BillId={BillId}, PharmacyId={PharmacyId}, BranchId={BranchId}, TraceId={TraceId}",
+                billId, bill!.PharmacyId, bill.BranchId, traceId);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new { message = "Failed to generate invoice PDF.", traceId });
+        }
     }
 
     [HttpGet("bills/{billId:int}/history")]
@@ -357,7 +399,12 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
                 attempt = new PharmacyGatewayAttempt
                 {
                     PharmacyId = bill.PharmacyId, BranchId = bill.BranchId, BillId = bill.Id,
-                    CreatedByUserId = actorId, GatewaySettingsId = settings.Id, IdempotencyKey = idempotencyKey,
+                    CreatedByUserId = actorId, GatewaySettingsId = settings.Id,
+                    GatewaySettingsVersionId = settings.ActiveVersionId,
+                    GatewayEnvironment = settings.Environment,
+                    MerchantIdentityFingerprint = PmsCashfreeSupport.MerchantFingerprint(settings.Environment, settings.KeyId),
+                    ProviderType = "Cashfree",
+                    IdempotencyKey = idempotencyKey,
                     Amount = dto.Amount, Method = method,
                     CashfreeLinkId = directQr ? null : $"cfbill-{Guid.NewGuid():N}",
                     CashfreeOrderId = directQr ? $"pmsqr-{Guid.NewGuid():N}" : null
@@ -378,7 +425,13 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
 
         try
         {
-            using var client = _cashfree.Client(settings);
+            var (attemptVersion, contextError) = await ResolveAttemptContextAsync(attempt, ct);
+            if (attemptVersion == null || contextError != null)
+                return GatewayFailureResponse(attempt, contextError ?? new CashfreeGatewayException(
+                    CashfreeGatewayErrorCode.EnvironmentMismatch,
+                    "This payment attempt cannot be resumed because its original merchant environment could not be verified.",
+                    409));
+            using var client = _cashfree.Client(attemptVersion);
             if (directQr)
                 return await CreateDirectQr(client, attempt, new { customer_id = $"patient-{bill.PatientId}",
                     customer_name = patient.Name, customer_phone = patient.Phone, customer_email = patient.Email }, webhookUrl, ct);
@@ -403,9 +456,8 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         }
         catch (Exception ex) when (IsGatewayError(ex))
         {
-            return StatusCode(502, new { message = directQr
-                ? "Cashfree could not return a direct QR. Check merchant S2S access and retry with the same key."
-                : "Cashfree link could not be loaded. Retry with the same idempotency key." });
+            var classified = PmsCashfreeSupport.ClassifyTransportException(ex, ct);
+            return GatewayFailureResponse(attempt, classified);
         }
     }
 
@@ -501,12 +553,13 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         if (attempt.Status is "Captured" or "CANCELLED" or "TERMINATED" or "ExpiredConfirmed")
             return Ok(new { data = new { attempt.Status, paymentAttemptId = id, alreadyProcessed = true } });
 
-        var merchant = await _db.BranchGatewaySettings.AsNoTracking().SingleOrDefaultAsync(x =>
-            x.Id == attempt.GatewaySettingsId && x.PharmacyId == attempt.PharmacyId &&
-            x.BranchId == PmsCashfreeSupport.SharedMerchantBranchId, ct);
-        if (merchant == null)
-            return Conflict(new { message = "The pharmacy Cashfree merchant is unavailable." });
-        return await ConfirmCashfreePayment(attempt, merchant, ct);
+        var (version, contextError) = await ResolveAttemptContextAsync(attempt, ct);
+        if (version == null || contextError != null)
+            return GatewayFailureResponse(attempt, contextError ?? new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.EnvironmentMismatch,
+                "This payment attempt cannot be verified because its original merchant environment could not be determined.",
+                409));
+        return await ConfirmCashfreePayment(attempt, version, ct);
     }
 
     [HttpPost("gateway/verify")]
@@ -514,17 +567,30 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         ReconcileAttempt(dto.PaymentAttemptId, ct);
 
     private async Task<IActionResult> ConfirmCashfreePayment(PharmacyGatewayAttempt attempt,
-        BranchGatewaySettings merchant, CancellationToken ct, bool webhook = false)
+        BranchGatewaySettingsVersion version, CancellationToken ct, bool webhook = false)
     {
         bool isPaid;
         string status;
         try
         {
-            using var client = _cashfree.Client(merchant);
+            using var client = _cashfree.Client(version);
             if (attempt.CashfreeOrderId is string orderId)
             {
                 var order = await PmsCashfreeOrders.FindAsync(client, orderId, ct);
-                if (order == null) return StatusCode(webhook ? 503 : 409, new { message = "Cashfree order is not available yet." });
+                if (order == null)
+                {
+                    if (!webhook)
+                    {
+                        var current = await _db.PharmacyGatewayAttempts.AsNoTracking()
+                            .Where(x => x.Id == attempt.Id).Select(x => x.Status).SingleOrDefaultAsync(ct);
+                        if (current == "Captured")
+                            return Ok(new { data = new { status = "Captured", paymentAttemptId = attempt.Id, alreadyProcessed = true } });
+                    }
+                    return GatewayFailureResponse(attempt, new CashfreeGatewayException(
+                        CashfreeGatewayErrorCode.ReferenceNotFound,
+                        "Cashfree order was not found under the original merchant and environment.",
+                        webhook ? 503 : 409), webhook);
+                }
                 if (!order.Matches(orderId, attempt.Amount))
                     return Conflict(new { message = "Cashfree reference, currency or amount mismatch." });
                 status = order.Status;
@@ -533,7 +599,20 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             else
             {
                 var link = await PmsCashfreeSupport.FindLinkAsync(client, attempt.CashfreeLinkId!, ct);
-                if (link == null) return StatusCode(webhook ? 503 : 409, new { message = "Cashfree link is not available yet." });
+                if (link == null)
+                {
+                    if (!webhook)
+                    {
+                        var current = await _db.PharmacyGatewayAttempts.AsNoTracking()
+                            .Where(x => x.Id == attempt.Id).Select(x => x.Status).SingleOrDefaultAsync(ct);
+                        if (current == "Captured")
+                            return Ok(new { data = new { status = "Captured", paymentAttemptId = attempt.Id, alreadyProcessed = true } });
+                    }
+                    return GatewayFailureResponse(attempt, new CashfreeGatewayException(
+                        CashfreeGatewayErrorCode.ReferenceNotFound,
+                        "Cashfree link was not found under the original merchant and environment.",
+                        webhook ? 503 : 409), webhook);
+                }
                 if (!link.Matches(attempt.CashfreeLinkId!, attempt.Amount))
                     return Conflict(new { message = "Cashfree reference, currency or amount mismatch." });
                 status = link.Status;
@@ -549,7 +628,12 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         }
         catch (Exception ex) when (IsGatewayError(ex))
         {
-            return StatusCode(502, new { message = "Cashfree payment could not be verified." });
+            var latestStatus = await _db.PharmacyGatewayAttempts.AsNoTracking()
+                .Where(x => x.Id == attempt.Id).Select(x => x.Status).SingleOrDefaultAsync(ct);
+            if (latestStatus == "Captured")
+                return Ok(new { data = new { status = "Captured", paymentAttemptId = attempt.Id, alreadyProcessed = true } });
+            var classified = PmsCashfreeSupport.ClassifyTransportException(ex, ct);
+            return GatewayFailureResponse(attempt, classified, webhook);
         }
         if (!isPaid)
         {
@@ -626,34 +710,141 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         string? reference;
         try
         {
-            if (!PmsCashfreeSupport.VerifyWebhook(raw, Request.Headers["x-webhook-timestamp"].ToString(),
-                Request.Headers["x-webhook-signature"].ToString(), _cashfree.Decrypt(string.IsNullOrEmpty(merchant.EncryptedWebhookSecret)
-                    ? merchant.EncryptedKeySecret : merchant.EncryptedWebhookSecret)))
-                return Unauthorized();
             using var json = JsonDocument.Parse(raw);
             reference = PmsCashfreeOrders.ReadOrderWebhookReference(json.RootElement)
                 ?? PmsCashfreeSupport.ReadLinkEventReference(raw);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         { return BadRequest(); }
-        catch (Exception ex) when (IsGatewayError(ex))
-        { return StatusCode(503); }
 
         if (reference == null || !(reference.StartsWith("cfbill-", StringComparison.Ordinal) ||
             reference.StartsWith("pmsqr-", StringComparison.Ordinal)))
+        {
+            // Still authenticate unknown/non-matching events against active merchant secret.
+            try
+            {
+                if (!PmsCashfreeSupport.VerifyWebhook(raw, Request.Headers["x-webhook-timestamp"].ToString(),
+                    Request.Headers["x-webhook-signature"].ToString(), _cashfree.Decrypt(string.IsNullOrEmpty(merchant.EncryptedWebhookSecret)
+                        ? merchant.EncryptedKeySecret : merchant.EncryptedWebhookSecret)))
+                    return Unauthorized();
+            }
+            catch (Exception ex) when (IsGatewayError(ex)) { return StatusCode(503); }
             return Ok();
+        }
+
         var attempt = await _db.PharmacyGatewayAttempts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.GatewaySettingsId == merchant.Id && x.PharmacyId == merchant.PharmacyId &&
             (x.CashfreeLinkId == reference || x.CashfreeOrderId == reference), ct);
         if (attempt == null)
             return StatusCode(503);
+
+        var (version, contextError) = await ResolveAttemptContextAsync(attempt, ct);
+        if (version == null || contextError != null)
+            return StatusCode(409, new { code = contextError?.Code ?? CashfreeGatewayErrorCode.EnvironmentMismatch, traceId = HttpContext.TraceIdentifier });
+
+        try
+        {
+            var encryptedWebhook = string.IsNullOrEmpty(version.EncryptedWebhookSecret)
+                ? version.EncryptedKeySecret : version.EncryptedWebhookSecret;
+            if (!PmsCashfreeSupport.VerifyWebhook(raw, Request.Headers["x-webhook-timestamp"].ToString(),
+                Request.Headers["x-webhook-signature"].ToString(), _cashfree.Decrypt(encryptedWebhook)))
+                return Unauthorized();
+        }
+        catch (Exception ex) when (IsGatewayError(ex))
+        { return StatusCode(503); }
+
         if (attempt.Status is "Captured" or "CANCELLED" or "TERMINATED" or "ExpiredConfirmed")
             return Ok();
-        return await ConfirmCashfreePayment(attempt, merchant, ct, webhook: true);
+        return await ConfirmCashfreePayment(attempt, version, ct, webhook: true);
+    }
+
+    private async Task<(BranchGatewaySettingsVersion? Version, CashfreeGatewayException? Error)> ResolveAttemptContextAsync(
+        PharmacyGatewayAttempt attempt,
+        CancellationToken ct)
+    {
+        if (attempt.GatewaySettingsVersionId.HasValue)
+        {
+            var version = await _db.BranchGatewaySettingsVersions.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Id == attempt.GatewaySettingsVersionId.Value &&
+                    x.PharmacyId == attempt.PharmacyId, ct);
+            if (version == null)
+                return (null, new CashfreeGatewayException(
+                    CashfreeGatewayErrorCode.EnvironmentMismatch,
+                    "The original Cashfree credential version for this attempt is unavailable.",
+                    409));
+
+            if (!string.IsNullOrWhiteSpace(attempt.GatewayEnvironment) &&
+                !string.Equals(version.Environment, attempt.GatewayEnvironment, StringComparison.Ordinal))
+                return (null, new CashfreeGatewayException(
+                    CashfreeGatewayErrorCode.EnvironmentMismatch,
+                    "This payment attempt's environment does not match its credential version.",
+                    409));
+
+            return (version, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(attempt.GatewayEnvironment))
+            return (null, new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.EnvironmentMismatch,
+                "This legacy payment attempt has ambiguous environment provenance and requires administrator reconciliation against original Cashfree records.",
+                409));
+
+        var merchant = await _db.BranchGatewaySettings.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == attempt.GatewaySettingsId && x.PharmacyId == attempt.PharmacyId &&
+                x.BranchId == PmsCashfreeSupport.SharedMerchantBranchId, ct);
+        if (merchant == null)
+            return (null, new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.EnvironmentMismatch,
+                "The pharmacy Cashfree merchant is unavailable.",
+                409));
+
+        if (!string.Equals(merchant.Environment, attempt.GatewayEnvironment, StringComparison.Ordinal))
+            return (null, new CashfreeGatewayException(
+                CashfreeGatewayErrorCode.EnvironmentMismatch,
+                $"This payment attempt was created under {attempt.GatewayEnvironment}, but the merchant is currently configured for {merchant.Environment}.",
+                409));
+
+        return (new BranchGatewaySettingsVersion
+        {
+            Id = merchant.ActiveVersionId ?? 0,
+            GatewaySettingsId = merchant.Id,
+            PharmacyId = merchant.PharmacyId,
+            Environment = merchant.Environment,
+            KeyId = merchant.KeyId,
+            EncryptedKeySecret = merchant.EncryptedKeySecret,
+            EncryptedWebhookSecret = merchant.EncryptedWebhookSecret,
+            MerchantIdentityFingerprint = PmsCashfreeSupport.MerchantFingerprint(merchant.Environment, merchant.KeyId),
+            IsVerified = merchant.IsVerified,
+            VerifiedAt = merchant.VerifiedAt,
+            IsActive = true,
+            CreatedAt = merchant.UpdatedAt
+        }, null);
+    }
+
+    private IActionResult GatewayFailureResponse(PharmacyGatewayAttempt attempt, CashfreeGatewayException ex, bool webhook = false)
+    {
+        var traceId = HttpContext.TraceIdentifier;
+        _logger.LogWarning(
+            "Cashfree gateway verification failed TraceId={TraceId} AttemptId={AttemptId} BillId={BillId} Code={Code} UpstreamStatus={UpstreamStatus} ProviderErrorCode={ProviderErrorCode} UpstreamRequestId={UpstreamRequestId} Environment={Environment}",
+            traceId, attempt.Id, attempt.BillId, ex.Code, ex.UpstreamStatusCode, ex.ProviderErrorCode, ex.UpstreamRequestId, attempt.GatewayEnvironment ?? "Unknown");
+
+        var statusCode = webhook ? (ex.HttpStatus >= 500 ? ex.HttpStatus : 503) : ex.HttpStatus;
+        return StatusCode(statusCode, new
+        {
+            success = false,
+            code = ex.Code,
+            message = ex.Message,
+            paymentAttemptId = attempt.Id,
+            billId = attempt.BillId,
+            attemptStatus = attempt.Status,
+            attemptEnvironment = attempt.GatewayEnvironment,
+            requiresReconciliation = true,
+            traceId
+        });
     }
 
     private static bool IsGatewayError(Exception ex) =>
-        ex is HttpRequestException or TaskCanceledException or InvalidOperationException or JsonException
+        ex is CashfreeGatewayException or HttpRequestException or TaskCanceledException or InvalidOperationException or JsonException
             or FormatException or CryptographicException or KeyNotFoundException;
 
     [HttpPost("manual")]

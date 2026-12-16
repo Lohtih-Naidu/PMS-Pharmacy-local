@@ -29,4 +29,10 @@ public interface IEmailService
         string recipientName,
         string pharmacyName,
         string videoUrl);
+
+    Task SendHtmlEmailAsync(
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody);
 }

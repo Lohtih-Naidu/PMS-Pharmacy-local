@@ -253,6 +253,9 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken cancellationToken)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var dashboardPermission = await _db.UserPermissions
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.UserId == UserId && x.Module == "Dashboard", cancellationToken);
@@ -280,12 +283,20 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
 
         var pharmacyId = PharmacyId;
         var branchId = BranchId;
-        if (!await _db.Branches.AsNoTracking().AnyAsync(
-                b => b.Id == branchId && b.PharmacyId == pharmacyId, cancellationToken))
+        var isAssignedActive = await _db.Users.AsNoTracking().AnyAsync(
+            u => u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+                 u.PharmacyId == pharmacyId && u.BranchId == branchId &&
+                 u.Branch != null && u.Branch.PharmacyId == pharmacyId && u.Branch.IsActive,
+            cancellationToken);
+        if (!isAssignedActive)
             return StatusCode(StatusCodes.Status403Forbidden,
-                new { Success = false, Message = "Assigned branch does not belong to this pharmacy." });
+                new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
 
-        var today = DateTime.UtcNow.Date;
+        var utcNow = DateTime.UtcNow;
+        var istZone = ResolveIndiaTimeZone();
+        var localStart = TimeZoneInfo.ConvertTimeFromUtc(utcNow, istZone).Date;
+        var startUtc = TimeZoneInfo.ConvertTimeToUtc(localStart, istZone);
+        var endUtc = TimeZoneInfo.ConvertTimeToUtc(localStart.AddDays(1), istZone);
 
         var permissions = await _db.UserPermissions
             .AsNoTracking()
@@ -322,6 +333,19 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
         var inventory = _db.Inventories.AsNoTracking()
             .Where(x => x.PharmacyId == pharmacyId && x.BranchId == branchId);
 
+        var requestReturnsToday = await _db.PharmacyPatientReturnRequests.AsNoTracking()
+            .CountAsync(r => r.PharmacyId == pharmacyId && r.BranchId == branchId &&
+                             r.CreatedAt >= startUtc && r.CreatedAt < endUtc &&
+                             r.Lines.Any(l => l.PharmacyReturn.Status == "Completed" || l.PharmacyReturn.Status == "Approved"),
+                cancellationToken);
+
+        var standaloneReturnsToday = await _db.PharmacyReturns.AsNoTracking()
+            .CountAsync(r => r.PharmacyId == pharmacyId && r.BranchId == branchId &&
+                             r.CreatedAt >= startUtc && r.CreatedAt < endUtc &&
+                             (r.Status == "Completed" || r.Status == "Approved") &&
+                             !_db.PharmacyPatientReturnRequestLines.Any(l => l.PharmacyReturnId == r.Id),
+                cancellationToken);
+
         return Ok(new
         {
             Success = true,
@@ -330,6 +354,11 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
             IsPharmacyAssigned = true,
             PharmacyId = pharmacyId,
             BranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, pharmacyId, branchId, cancellationToken),
+            GeneratedAt = utcNow,
+            Timezone = "Asia/Kolkata",
+            BusinessDate = localStart.ToString("yyyy-MM-dd"),
+            Scope = "assignedBranch",
+            RequestId = HttpContext.TraceIdentifier,
             Summary = new
             {
                 PendingPrescriptions = await _db.Prescriptions.CountAsync(x =>
@@ -339,12 +368,15 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
                 TodayDispenseTransactions = await _db.StockTransactions.CountAsync(x =>
                     x.PharmacyId == pharmacyId && x.BranchId == branchId &&
                     x.CreatedByUserId == UserId && x.TransactionType == "Dispense" &&
-                    x.TransactionDate >= today, cancellationToken),
+                    x.TransactionDate >= startUtc && x.TransactionDate < endUtc, cancellationToken),
                 TodayDispensedUnits = await _db.StockTransactions
                     .Where(x => x.PharmacyId == pharmacyId && x.BranchId == branchId &&
                                 x.CreatedByUserId == UserId && x.TransactionType == "Dispense" &&
-                                x.TransactionDate >= today)
+                                x.TransactionDate >= startUtc && x.TransactionDate < endUtc)
                     .Select(x => (int?)x.Quantity).SumAsync(cancellationToken) ?? 0,
+                TotalBills = await _db.PharmacyBills.AsNoTracking().CountAsync(x =>
+                    x.PharmacyId == pharmacyId && x.BranchId == branchId, cancellationToken),
+                TodayReturns = requestReturnsToday + standaloneReturnsToday,
                 AvailableMedicines = await inventory.CountAsync(x => x.AvailableStock > 0, cancellationToken),
                 LowStockMedicines = await inventory.CountAsync(x =>
                     x.CurrentStock > 0 && x.CurrentStock <= x.ReorderLevel, cancellationToken),
@@ -370,5 +402,11 @@ public sealed class PharmacistDashboardController : PharmacyApiControllerBase
                 Invoice = "GET /api/pharmacy/invoice/{billId}"
             }
         });
+    }
+
+    private static TimeZoneInfo ResolveIndiaTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("India Standard Time"); }
+        catch { return TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"); }
     }
 }

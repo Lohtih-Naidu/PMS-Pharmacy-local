@@ -7,6 +7,7 @@ public interface IPharmacyRealtimeNotifier
 {
     Task PublishAsync(int pharmacyId, int branchId, string eventName, object payload, CancellationToken ct = default);
     Task PublishReportsChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default);
+    Task PublishPharmacistDashboardChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default);
 }
 
 public sealed class PharmacyRealtimeNotifier : IPharmacyRealtimeNotifier
@@ -29,6 +30,22 @@ public sealed class PharmacyRealtimeNotifier : IPharmacyRealtimeNotifier
 
         return _hub.Clients.Group(PharmacyHub.BranchGroup(pharmacyId, branchId))
             .SendAsync("ReportsChanged", new
+            {
+                eventId = Guid.NewGuid().ToString("N"),
+                pharmacyId,
+                branchId,
+                domains,
+                occurredAt = DateTime.UtcNow
+            }, ct);
+    }
+
+    public Task PublishPharmacistDashboardChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default)
+    {
+        if (pharmacyId <= 0 || branchId <= 0)
+            return Task.CompletedTask;
+
+        return _hub.Clients.Group(PharmacyHub.BranchGroup(pharmacyId, branchId))
+            .SendAsync("PharmacistDashboardChanged", new
             {
                 eventId = Guid.NewGuid().ToString("N"),
                 pharmacyId,

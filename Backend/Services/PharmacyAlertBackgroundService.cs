@@ -47,5 +47,11 @@ public sealed class PharmacyAlertBackgroundService : BackgroundService
             }
         }
         await db.SaveChangesAsync(ct);
+
+        var adminNotifications = scope.ServiceProvider.GetService<AdminNotificationService>();
+        if (adminNotifications != null)
+        {
+            await adminNotifications.ScanInventoryAndOrdersAsync(ct);
+        }
     }
 }

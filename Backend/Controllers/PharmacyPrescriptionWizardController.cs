@@ -111,6 +111,8 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
     [HttpGet("drafts")]
     public async Task<IActionResult> ListDrafts([FromQuery] int? branchId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken cancellationToken = default)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
         var a = await _access.ResolveAsync(User, branchId);
         if (a.Error != null) return StatusCode(403, new { message = a.Error });
         if (!await _access.CanAsync(a.User, "Prescriptions", "View")) return Forbid();
@@ -142,6 +144,8 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
     [HttpGet("prescriptions/{prescriptionId:int}/details")]
     public async Task<IActionResult> PrescriptionDetails(int prescriptionId, CancellationToken cancellationToken = default)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
         var rx = await _db.Prescriptions.AsNoTracking().Include(x => x.Medicines)
             .FirstOrDefaultAsync(x => x.Id == prescriptionId, cancellationToken);
         if (rx == null) return NotFound();

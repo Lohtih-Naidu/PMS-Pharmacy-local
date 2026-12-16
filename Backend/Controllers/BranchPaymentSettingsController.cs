@@ -65,6 +65,7 @@ public sealed class BranchPaymentSettingsController : ControllerBase
         if (s == null) return Ok(new { data = new { branchId, configured = false } });
         return Ok(new { data = new { branchId, configured = true, provider = "Cashfree", s.MerchantName, s.Environment, cashfreeAppId = s.KeyId,
             credentialsConfigured = !string.IsNullOrEmpty(s.EncryptedKeySecret), webhookConfigured = !string.IsNullOrEmpty(s.EncryptedWebhookSecret),
+            isVerified = s.IsVerified, verifiedAt = s.VerifiedAt, activeVersionId = s.ActiveVersionId,
             methods = new { cash = s.CashEnabled, upi = s.UpiEnabled, card = s.CardEnabled, creditCard = s.CardEnabled && (s.CreditCardEnabled ?? true),
                 debitCard = s.CardEnabled && (s.DebitCardEnabled ?? true), netBanking = s.NetBankingEnabled,
                 bankTransfer = s.BankEnabled },
@@ -73,68 +74,136 @@ public sealed class BranchPaymentSettingsController : ControllerBase
 
     [HttpPut("{branchId:int}")]
     [HttpPut("/api/payment-settings/pharmacy")]
-    public async Task<IActionResult> Put([FromBody] BranchPaymentSettingsDto dto, int? branchId = null)
+    public async Task<IActionResult> Put([FromBody] BranchPaymentSettingsDto dto, int? branchId = null, CancellationToken ct = default)
     {
         var a = await MerchantScope(branchId);
         if (a.Error != null) return StatusCode(403, new { message = a.Error });
         if (!await _access.CanAsync(a.User, "Settings", "Edit")) return Forbid();
-        if (string.IsNullOrWhiteSpace(dto.MerchantName) || dto.Environment is not ("Test" or "Live"))
+        var normalizedEnv = PmsCashfreeSupport.NormalizeEnvironment(dto.Environment);
+        if (string.IsNullOrWhiteSpace(dto.MerchantName) || normalizedEnv is not ("Test" or "Live"))
             return BadRequest(new { message = "MerchantName and environment (Test or Live) are required." });
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var s = await _db.BranchGatewaySettings.FirstOrDefaultAsync(x => x.PharmacyId == a.Pharmacy && x.BranchId == PmsCashfreeSupport.SharedMerchantBranchId);
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var s = await _db.BranchGatewaySettings.FirstOrDefaultAsync(x => x.PharmacyId == a.Pharmacy && x.BranchId == PmsCashfreeSupport.SharedMerchantBranchId, ct);
         var newSettings = s == null;
         s ??= new BranchGatewaySettings { PharmacyId = a.Pharmacy, BranchId = PmsCashfreeSupport.SharedMerchantBranchId };
-        var merchantChanged = !string.IsNullOrWhiteSpace(dto.CashfreeAppId) && dto.CashfreeAppId.Trim() != s.KeyId ||
-            !string.Equals(dto.Environment, s.Environment, StringComparison.Ordinal);
+
+        var envChanged = !newSettings && !string.Equals(normalizedEnv, s.Environment, StringComparison.Ordinal);
+        if (envChanged && (string.IsNullOrWhiteSpace(dto.CashfreeAppId) || string.IsNullOrWhiteSpace(dto.CashfreeSecretKey)))
+            return BadRequest(new { code = "GATEWAY_CREDENTIALS_REQUIRED", message = "Supply both Cashfree App ID and Secret Key when switching between Test and Live environments." });
+
+        var effectiveKeyId = !string.IsNullOrWhiteSpace(dto.CashfreeAppId) ? dto.CashfreeAppId.Trim() : s.KeyId;
+        var keyIdChanged = !newSettings && !string.Equals(effectiveKeyId, s.KeyId, StringComparison.Ordinal);
+        var merchantChanged = envChanged || keyIdChanged;
         var previousApiSecret = s.EncryptedKeySecret;
         if (merchantChanged && !newSettings && !string.IsNullOrEmpty(previousApiSecret) &&
             string.IsNullOrWhiteSpace(dto.CashfreeSecretKey))
-            return BadRequest(new { message = "Supply the API secret for the new Cashfree account or environment." });
+            return BadRequest(new { code = "GATEWAY_CREDENTIALS_REQUIRED", message = "Supply the API secret for the new Cashfree account or environment." });
+
         var apiSecretChanged = SecretChanged(dto.CashfreeSecretKey, previousApiSecret);
         var webhookSecretChanged = SecretChanged(dto.CashfreeWebhookSecret, s.EncryptedWebhookSecret);
-        if (!newSettings && (merchantChanged || apiSecretChanged || webhookSecretChanged))
+        var credentialsChanged = newSettings || merchantChanged || apiSecretChanged || webhookSecretChanged;
+
+        string? plainApiSecret = null;
+        if (!string.IsNullOrWhiteSpace(dto.CashfreeSecretKey))
         {
-            var blockingAttemptIds = await _db.PharmacyGatewayAttempts.AsNoTracking()
-                .Where(x => x.PharmacyId == a.Pharmacy && x.GatewaySettingsId == s.Id &&
-                    (x.Status == "Pending" || x.Status == "ReconciliationRequired" ||
-                     (x.CashfreeOrderId != null && x.Status == "EXPIRED")))
-                .OrderBy(x => x.Id).Select(x => x.Id).ToListAsync();
-            if (blockingAttemptIds.Count > 0)
-                return Conflict(new
-                {
-                    code = "unresolved_gateway_attempts",
-                    message = "Resolve pending gateway attempts before rotating credentials.",
-                    blockingAttemptIds
-                });
+            plainApiSecret = dto.CashfreeSecretKey.Trim();
         }
-        if (merchantChanged && !newSettings && await _db.PharmacyPaymentRefunds.AnyAsync(x =>
-                x.GatewaySettingsId == s.Id && x.NextCheckAt != null))
-            return Conflict(new { message = "Resolve pending Cashfree refunds before changing the merchant or environment." });
+        else if (!string.IsNullOrWhiteSpace(s.EncryptedKeySecret))
+        {
+            try { plainApiSecret = _gateway.Decrypt(s.EncryptedKeySecret); }
+            catch (Exception ex) when (ex is FormatException or CryptographicException or InvalidOperationException)
+            {
+                return StatusCode(503, new { code = CashfreeGatewayErrorCode.CredentialDecryptionFailed, message = "Stored Cashfree secret could not be decrypted. Supply a new Secret Key.", traceId = HttpContext.TraceIdentifier });
+            }
+        }
+
         try
         {
             if (apiSecretChanged || (merchantChanged && !string.IsNullOrWhiteSpace(dto.CashfreeSecretKey)))
             {
-                s.EncryptedKeySecret = _gateway.Encrypt(dto.CashfreeSecretKey!.Trim());
+                s.EncryptedKeySecret = _gateway.Encrypt(plainApiSecret!);
                 if (string.IsNullOrEmpty(s.EncryptedWebhookSecret) || s.EncryptedWebhookSecret == previousApiSecret || merchantChanged)
                     s.EncryptedWebhookSecret = s.EncryptedKeySecret;
             }
             if (webhookSecretChanged || (merchantChanged && !string.IsNullOrWhiteSpace(dto.CashfreeWebhookSecret)))
                 s.EncryptedWebhookSecret = _gateway.Encrypt(dto.CashfreeWebhookSecret!.Trim());
         }
-        catch (InvalidOperationException) { return StatusCode(503, new { message = "Gateway encryption key is not configured on the server." }); }
-        if (!string.IsNullOrWhiteSpace(dto.CashfreeAppId)) s.KeyId = dto.CashfreeAppId.Trim();
+        catch (InvalidOperationException)
+        {
+            return StatusCode(503, new { code = CashfreeGatewayErrorCode.CredentialDecryptionFailed, message = "Gateway encryption key is not configured on the server.", traceId = HttpContext.TraceIdentifier });
+        }
+
+        s.KeyId = effectiveKeyId;
         if ((dto.Upi || dto.Card || (dto.NetBanking ?? s.NetBankingEnabled)) && (string.IsNullOrWhiteSpace(s.KeyId) || string.IsNullOrWhiteSpace(s.EncryptedKeySecret)))
             return BadRequest(new { message = "Cashfree credentials are required to enable UPI or card." });
-        s.MerchantName = dto.MerchantName.Trim(); s.Environment = dto.Environment;
+
+        var isVerified = s.IsVerified;
+        var verifiedAt = s.VerifiedAt;
+        if (credentialsChanged || normalizedEnv == "Live")
+        {
+            if (string.IsNullOrWhiteSpace(s.KeyId) || string.IsNullOrWhiteSpace(plainApiSecret))
+                return BadRequest(new { code = "GATEWAY_CREDENTIALS_REQUIRED", message = "Cashfree App ID and Secret Key are required." });
+            try
+            {
+                await _gateway.ProbeCredentialsAsync(normalizedEnv, s.KeyId, plainApiSecret, ct);
+                isVerified = true;
+                verifiedAt = DateTime.UtcNow;
+            }
+            catch (CashfreeGatewayException ex)
+            {
+                return StatusCode(ex.HttpStatus, new
+                {
+                    success = false,
+                    code = ex.Code,
+                    message = ex.Message,
+                    environment = normalizedEnv,
+                    traceId = HttpContext.TraceIdentifier
+                });
+            }
+        }
+
+        s.MerchantName = dto.MerchantName.Trim(); s.Environment = normalizedEnv;
         s.CashEnabled = dto.Cash; s.UpiEnabled = dto.Upi; s.CardEnabled = dto.Card; s.BankEnabled = dto.BankTransfer;
         s.CreditCardEnabled = dto.CreditCard ?? s.CreditCardEnabled;
         s.DebitCardEnabled = dto.DebitCard ?? s.DebitCardEnabled;
         s.NetBankingEnabled = dto.NetBanking ?? s.NetBankingEnabled;
-        s.PartialPaymentsEnabled = dto.AllowPartialPayments; s.UpdatedAt = DateTime.UtcNow;
+        s.PartialPaymentsEnabled = dto.AllowPartialPayments;
+        s.IsVerified = isVerified;
+        s.VerifiedAt = verifiedAt;
+        s.UpdatedAt = DateTime.UtcNow;
         if (newSettings) _db.BranchGatewaySettings.Add(s);
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
+        await _db.SaveChangesAsync(ct);
+
+        if (credentialsChanged || !s.ActiveVersionId.HasValue)
+        {
+            await _db.BranchGatewaySettingsVersions
+                .Where(v => v.GatewaySettingsId == s.Id && v.IsActive)
+                .ExecuteUpdateAsync(set => set.SetProperty(v => v.IsActive, false), ct);
+
+            var version = new BranchGatewaySettingsVersion
+            {
+                GatewaySettingsId = s.Id,
+                PharmacyId = s.PharmacyId,
+                Environment = s.Environment,
+                KeyId = s.KeyId,
+                EncryptedKeySecret = s.EncryptedKeySecret,
+                EncryptedWebhookSecret = s.EncryptedWebhookSecret,
+                MerchantIdentityFingerprint = PmsCashfreeSupport.MerchantFingerprint(s.Environment, s.KeyId),
+                IsVerified = isVerified,
+                VerifiedAt = verifiedAt,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
+            _db.BranchGatewaySettingsVersions.Add(version);
+            await _db.SaveChangesAsync(ct);
+            s.ActiveVersionId = version.Id;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
         return Ok(new { data = new { branchId, configured = true, provider = "Cashfree", s.MerchantName, s.Environment,
+            isVerified = s.IsVerified, verifiedAt = s.VerifiedAt, activeVersionId = s.ActiveVersionId,
             webhookRoute = $"/api/payments/gateway/webhook/{s.WebhookRoutingKey}",
             note = "Keep the webhook secret private. Configure this route in the shared pharmacy Cashfree account." } });
     }

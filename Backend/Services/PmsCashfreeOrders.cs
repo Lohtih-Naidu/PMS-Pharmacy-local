@@ -74,10 +74,19 @@ public static class PmsCashfreeOrders
 
     public static async Task<Order?> FindAsync(HttpClient client, string id, CancellationToken ct)
     {
-        using var response = await client.GetAsync($"orders/{Uri.EscapeDataString(id)}", ct);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<Order>(ct) ?? throw new JsonException("Missing Cashfree order.");
+        try
+        {
+            using var response = await client.GetAsync($"orders/{Uri.EscapeDataString(id)}", ct);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            if (!response.IsSuccessStatusCode)
+                await PmsCashfreeSupport.ThrowForFailedResponseAsync(response, ct);
+            return await response.Content.ReadFromJsonAsync<Order>(ct)
+                ?? throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Missing Cashfree order.");
+        }
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw PmsCashfreeSupport.ClassifyTransportException(ex, ct);
+        }
     }
 
     public static async Task<Order> GetOrCreateAsync(HttpClient client, string id, decimal amount, object customer,
@@ -85,64 +94,81 @@ public static class PmsCashfreeOrders
     {
         var existing = await FindAsync(client, id, ct);
         if (existing != null) return existing;
-        using var message = new HttpRequestMessage(HttpMethod.Post, "orders")
+        try
         {
-            Content = JsonContent.Create(new
+            using var message = new HttpRequestMessage(HttpMethod.Post, "orders")
             {
-                order_id = id, order_amount = amount, order_currency = "INR",
-                customer_details = customer, order_expiry_time = expiry,
-                order_meta = new { notify_url = webhook, payment_methods = "upi" }
-            })
-        };
-        message.Headers.Add("x-idempotency-key", Guid.ParseExact(id[6..], "N").ToString("D"));
-        using var response = await client.SendAsync(message, ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            existing = await FindAsync(client, id, ct);
-            if (existing != null) return existing;
-            response.EnsureSuccessStatusCode();
+                Content = JsonContent.Create(new
+                {
+                    order_id = id, order_amount = amount, order_currency = "INR",
+                    customer_details = customer, order_expiry_time = expiry,
+                    order_meta = new { notify_url = webhook, payment_methods = "upi" }
+                })
+            };
+            message.Headers.Add("x-idempotency-key", Guid.ParseExact(id[6..], "N").ToString("D"));
+            using var response = await client.SendAsync(message, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                existing = await FindAsync(client, id, ct);
+                if (existing != null) return existing;
+                await PmsCashfreeSupport.ThrowForFailedResponseAsync(response, ct);
+            }
+            return await response.Content.ReadFromJsonAsync<Order>(ct)
+                ?? throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Missing Cashfree order.");
         }
-        return await response.Content.ReadFromJsonAsync<Order>(ct) ?? throw new JsonException("Missing Cashfree order.");
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw PmsCashfreeSupport.ClassifyTransportException(ex, ct);
+        }
     }
 
     public static async Task<Qr> CreateQrAsync(HttpClient client, Order order, Guid idempotencyKey, string userAgent, CancellationToken ct)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, "orders/sessions")
+        try
         {
-            Content = JsonContent.Create(new
+            using var message = new HttpRequestMessage(HttpMethod.Post, "orders/sessions")
             {
-                payment_session_id = order.SessionId,
-                transaction_expiry_time = order.ExpiresAt,
-                payment_method = new { upi = new { channel = "qrcode" } }
-            })
-        };
-        message.Headers.Add("x-idempotency-key", idempotencyKey.ToString("D"));
-        message.Headers.Add("x-client-device", "desktop");
-        message.Headers.Add("x-client-os", userAgent.Contains("Windows", StringComparison.OrdinalIgnoreCase) ? "windows"
-            : userAgent.Contains("Macintosh", StringComparison.OrdinalIgnoreCase) ? "macos"
-            : userAgent.Contains("Linux", StringComparison.OrdinalIgnoreCase) ? "linux" : "others");
-        message.Headers.Add("x-client-browser", userAgent.Contains("Edg/", StringComparison.OrdinalIgnoreCase) ? "edge"
-            : userAgent.Contains("Chrome/", StringComparison.OrdinalIgnoreCase) ? "chrome"
-            : userAgent.Contains("Firefox/", StringComparison.OrdinalIgnoreCase) ? "firefox"
-            : userAgent.Contains("Safari/", StringComparison.OrdinalIgnoreCase) ? "safari" : "others");
+                Content = JsonContent.Create(new
+                {
+                    payment_session_id = order.SessionId,
+                    transaction_expiry_time = order.ExpiresAt,
+                    payment_method = new { upi = new { channel = "qrcode" } }
+                })
+            };
+            message.Headers.Add("x-idempotency-key", idempotencyKey.ToString("D"));
+            message.Headers.Add("x-client-device", "desktop");
+            message.Headers.Add("x-client-os", userAgent.Contains("Windows", StringComparison.OrdinalIgnoreCase) ? "windows"
+                : userAgent.Contains("Macintosh", StringComparison.OrdinalIgnoreCase) ? "macos"
+                : userAgent.Contains("Linux", StringComparison.OrdinalIgnoreCase) ? "linux" : "others");
+            message.Headers.Add("x-client-browser", userAgent.Contains("Edg/", StringComparison.OrdinalIgnoreCase) ? "edge"
+                : userAgent.Contains("Chrome/", StringComparison.OrdinalIgnoreCase) ? "chrome"
+                : userAgent.Contains("Firefox/", StringComparison.OrdinalIgnoreCase) ? "firefox"
+                : userAgent.Contains("Safari/", StringComparison.OrdinalIgnoreCase) ? "safari" : "others");
 
-        using var response = await client.SendAsync(message, ct);
-        response.EnsureSuccessStatusCode();
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
-        var root = document.RootElement;
-        if (root.GetProperty("channel").GetString() != "qrcode" ||
-            !root.GetProperty("payment_amount").TryGetDecimal(out var amount) || amount != order.Amount)
-            throw new JsonException("Cashfree QR channel or amount mismatch.");
-        var image = root.GetProperty("data").GetProperty("payload").GetProperty("qrcode").GetString();
-        const string pngPrefix = "data:image/png;base64,";
-        if (image == null || !image.StartsWith(pngPrefix, StringComparison.Ordinal) || image.Length > 256_000)
-            throw new JsonException("Invalid Cashfree QR image.");
-        var bytes = Convert.FromBase64String(image[pngPrefix.Length..]);
-        if (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
-            throw new JsonException("Invalid Cashfree QR image.");
-        var paymentId = root.GetProperty("cf_payment_id").ToString();
-        if (string.IsNullOrEmpty(paymentId)) throw new JsonException("Missing Cashfree payment reference.");
-        return new Qr(paymentId, image);
+            using var response = await client.SendAsync(message, ct);
+            if (!response.IsSuccessStatusCode)
+                await PmsCashfreeSupport.ThrowForFailedResponseAsync(response, ct);
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+            var root = document.RootElement;
+            if (root.GetProperty("channel").GetString() != "qrcode" ||
+                !root.GetProperty("payment_amount").TryGetDecimal(out var amount) || amount != order.Amount)
+                throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Cashfree QR channel or amount mismatch.");
+            var image = root.GetProperty("data").GetProperty("payload").GetProperty("qrcode").GetString();
+            const string pngPrefix = "data:image/png;base64,";
+            if (image == null || !image.StartsWith(pngPrefix, StringComparison.Ordinal) || image.Length > 256_000)
+                throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Invalid Cashfree QR image.");
+            var bytes = Convert.FromBase64String(image[pngPrefix.Length..]);
+            if (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+                throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Invalid Cashfree QR image.");
+            var paymentId = root.GetProperty("cf_payment_id").ToString();
+            if (string.IsNullOrEmpty(paymentId))
+                throw new CashfreeGatewayException(CashfreeGatewayErrorCode.ResponseInvalid, "Missing Cashfree payment reference.");
+            return new Qr(paymentId, image);
+        }
+        catch (Exception ex) when (ex is not CashfreeGatewayException)
+        {
+            throw PmsCashfreeSupport.ClassifyTransportException(ex, ct);
+        }
     }
 
     public static string? ReadSuccessfulOrderEvent(JsonElement root)

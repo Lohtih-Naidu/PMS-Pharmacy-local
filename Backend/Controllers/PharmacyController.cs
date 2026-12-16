@@ -96,6 +96,23 @@ public class PharmacyController : PharmacyApiControllerBase
 
         if (User.IsInRole("Pharmacist"))
         {
+            var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
+                u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+                u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
+                u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive);
+
+            if (!assigned)
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    new
+                    {
+                        Success = false,
+                        Message =
+                            "No active pharmacist assignment for this pharmacy branch."
+                    });
+            }
+
             var normalizedModule =
                 moduleName.ToLowerInvariant();
 
@@ -372,6 +389,9 @@ public class PharmacyController : PharmacyApiControllerBase
     [HttpGet("pending")]
     public async Task<IActionResult> GetPending()
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var permissionError =
             await CheckPermission(
                 "Prescriptions",
@@ -410,6 +430,9 @@ public class PharmacyController : PharmacyApiControllerBase
     public async Task<IActionResult> GetPrescription(
         int id)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var permissionError =
             await CheckPermission(
                 "Prescriptions",
@@ -463,6 +486,9 @@ public class PharmacyController : PharmacyApiControllerBase
         [FromQuery] string? status,
         [FromQuery] string? search)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var permissionError = await CheckPermission("Prescriptions", "View");
         if (permissionError != null)
             return permissionError;
@@ -548,6 +574,9 @@ public class PharmacyController : PharmacyApiControllerBase
         [FromQuery] string? paymentStatus,
         [FromQuery] string? dispensingStatus)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var permissionError = await CheckPermission("Dispensing", "View");
         if (permissionError != null)
             return permissionError;

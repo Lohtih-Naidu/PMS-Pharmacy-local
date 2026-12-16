@@ -17,6 +17,8 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
+QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
+
 // =====================================================
 // DATABASE
 // =====================================================
@@ -104,8 +106,10 @@ builder.Services.AddScoped<PmsCashfreeSupport>();
 builder.Services.AddHttpClient("PmsCashfree", client => client.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddScoped<PharmacySubscriptionCashfree>();
 builder.Services.AddScoped<PharmacySubscriptionProvisioningService>();
+builder.Services.AddScoped<AdminNotificationService>();
 builder.Services.AddHostedService<PharmacySubscriptionEmailWorker>();
 builder.Services.AddHostedService<SubscriptionPurchaseNotificationWorker>();
+builder.Services.AddHostedService<NotificationEmailWorker>();
 
 // =====================================================
 // CONTROLLERS
@@ -148,7 +152,8 @@ builder.Services.AddCors(options =>
             policy
                 .AllowAnyOrigin()
                 .AllowAnyHeader()
-                .AllowAnyMethod();
+                .AllowAnyMethod()
+                .WithExposedHeaders("Content-Disposition", "X-Request-Id");
         });
 });
 

@@ -332,6 +332,9 @@ public sealed class PharmacistInventoryController
         [FromQuery] int expiryDays = 30,
         CancellationToken ct = default)
     {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
         var permissionError =
             await CheckInventoryPermission(
                 "View",

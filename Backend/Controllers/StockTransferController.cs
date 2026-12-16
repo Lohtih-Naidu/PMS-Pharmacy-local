@@ -2,6 +2,7 @@ using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Helpers;
 using AuthDemo.Models;
+using AuthDemo.Services;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,13 +17,16 @@ public class StockTransferController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly AdminNotificationService _notifications;
 
     public StockTransferController(
         AppDbContext db,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        AdminNotificationService notifications)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _notifications = notifications;
     }
 
     // =====================================================
@@ -362,6 +366,8 @@ public class StockTransferController : PharmacyApiControllerBase
 
         await _db.SaveChangesAsync();
 
+        try { await _notifications.NotifyStockTransferEventAsync(item.Id, "Requested"); } catch { }
+
         return CreatedAtAction(
             nameof(Get),
             new
@@ -636,6 +642,8 @@ public class StockTransferController : PharmacyApiControllerBase
 
         await _db.SaveChangesAsync();
 
+        try { await _notifications.NotifyStockTransferEventAsync(item.Id, normalizedStatus); } catch { }
+
         return Ok(new
         {
             Success = true,
@@ -849,6 +857,8 @@ public class StockTransferController : PharmacyApiControllerBase
             await _db.SaveChangesAsync();
 
             await transaction.CommitAsync();
+
+            try { await _notifications.NotifyStockTransferEventAsync(item.Id, "Dispatched"); } catch { }
 
             return Ok(new
             {
@@ -1120,6 +1130,8 @@ public class StockTransferController : PharmacyApiControllerBase
             await _db.SaveChangesAsync();
 
             await transaction.CommitAsync();
+
+            try { await _notifications.NotifyStockTransferEventAsync(item.Id, "Completed"); } catch { }
 
             return Ok(new
             {

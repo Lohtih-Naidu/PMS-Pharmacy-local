@@ -83,7 +83,25 @@ public sealed class BranchGatewaySettings
     public bool NetBankingEnabled { get; set; }
     public bool BankEnabled { get; set; } = true;
     public bool PartialPaymentsEnabled { get; set; } = true;
+    public int? ActiveVersionId { get; set; }
+    public bool IsVerified { get; set; }
+    public DateTime? VerifiedAt { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+public sealed class BranchGatewaySettingsVersion
+{
+    public int Id { get; set; }
+    public int GatewaySettingsId { get; set; }
+    public int PharmacyId { get; set; }
+    public string Environment { get; set; } = "Test";
+    public string KeyId { get; set; } = "";
+    public string EncryptedKeySecret { get; set; } = "";
+    public string EncryptedWebhookSecret { get; set; } = "";
+    public string MerchantIdentityFingerprint { get; set; } = "";
+    public bool IsVerified { get; set; }
+    public DateTime? VerifiedAt { get; set; }
+    public bool IsActive { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 public sealed class PharmacyGatewayAttempt
 {
@@ -93,6 +111,10 @@ public sealed class PharmacyGatewayAttempt
     public int BillId { get; set; }
     public int CreatedByUserId { get; set; }
     public int? GatewaySettingsId { get; set; }
+    public int? GatewaySettingsVersionId { get; set; }
+    public string? GatewayEnvironment { get; set; }
+    public string? MerchantIdentityFingerprint { get; set; }
+    public string? ProviderType { get; set; }
     public string IdempotencyKey { get; set; } = "";
     public decimal Amount { get; set; }
     public string Method { get; set; } = "";
