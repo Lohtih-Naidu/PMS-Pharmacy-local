@@ -281,3 +281,29 @@
 .admin-payment-secondary { min-height: 38px; padding: 0 16px; border: 1px solid var(--pms-border, #cbd5e1); border-radius: 9px; background: var(--pms-surface, #fff); color: var(--pms-text, #334155); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .admin-payment-secondary:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 640px) { .admin-payment-bank-status { width: 100%; margin-left: 17px; } .admin-payment-savebar { flex-direction: column-reverse; } .admin-payment-savebar button { width: 100%; } .admin-secret-actions { align-items: flex-start; flex-direction: column; } }
+
+/* Admin Notification Preferences Matrix */
+.admin-notif-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 16px; }
+.admin-notif-recipient-box, .admin-notif-threshold-box { padding: 14px 16px; border: 1px solid var(--pms-border, #e2e8f0); border-radius: 10px; background: var(--pms-page-bg, #f8fafc); display: flex; flex-direction: column; gap: 6px; }
+.admin-notif-meta-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--pms-muted, #64748b); }
+.admin-notif-meta-value { font-size: 14px; font-weight: 700; color: var(--pms-text, #0f172a); overflow-wrap: anywhere; }
+.admin-notif-meta-hint { font-size: 12px; color: var(--pms-muted, #64748b); line-height: 1.45; }
+.admin-notif-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; margin-bottom: 14px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid var(--pms-border, #cbd5e1); }
+.admin-notif-banner.is-success { background: color-mix(in srgb, #10b981 12%, var(--pms-surface, #fff)); border-color: color-mix(in srgb, #10b981 35%, transparent); color: #047857; }
+.admin-notif-banner.is-error { background: color-mix(in srgb, #ef4444 10%, var(--pms-surface, #fff)); border-color: color-mix(in srgb, #ef4444 35%, transparent); color: #b91c1c; }
+.admin-notif-matrix { border: 1px solid var(--pms-border, #e2e8f0); border-radius: 12px; overflow: hidden; }
+.admin-notif-matrix-head, .admin-notif-matrix-row { display: grid; grid-template-columns: minmax(220px, 1.8fr) minmax(140px, 1fr) minmax(140px, 1fr); gap: 14px; align-items: center; padding: 12px 16px; }
+.admin-notif-matrix-head { background: var(--pms-page-bg, #f8fafc); border-bottom: 1px solid var(--pms-border, #e2e8f0); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--pms-muted, #64748b); }
+.admin-notif-matrix-row { border-bottom: 1px solid var(--pms-border, #e2e8f0); background: var(--pms-surface, #fff); }
+.admin-notif-matrix-row:last-child { border-bottom: none; }
+.admin-notif-row-copy strong { display: block; font-size: 14px; color: var(--pms-text, #0f172a); margin-bottom: 3px; }
+.admin-notif-row-copy p { margin: 0; font-size: 12px; color: var(--pms-muted, #64748b); line-height: 1.45; }
+.admin-notif-channel-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.admin-notif-channel-cell small { font-size: 11px; line-height: 1.35; color: var(--pms-muted, #64748b); }
+.admin-notif-channel-cell small.is-supported { color: var(--pms-accent-strong, #007d79); font-weight: 600; }
+.admin-notif-channel-cell small.is-pending { opacity: 0.85; }
+.settings-switch input:disabled + .settings-slider { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .admin-notif-matrix-head { display: none; }
+  .admin-notif-matrix-row { grid-template-columns: 1fr; gap: 10px; }
+}

@@ -1,13 +1,16 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   notificationApis,
   getSuperAdminSubscriptionRequest,
   approveSuperAdminSubscriptionRequest,
   rejectSuperAdminSubscriptionRequest,
 } from '../config/api'
+import { hasPermission, readAdminPermissions } from '../config/permissions'
 import { useToast } from './ToastProvider'
 import { useLanguage } from '../i18n/language'
 import { NOTIFICATION_AUDIENCES, notificationBody, notificationError, notificationList, notificationPayload, normalizeNotification, recipientRole } from './notificationModel'
+import { fetchAdminOperationalAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
 import {
   getLocalInquiries,
   getLocalInquiryNotifications,
@@ -96,18 +99,42 @@ export default function NotificationCenter({ role }) {
   const canSend = audiences.length > 0
   const { showToast } = useToast()
   const language = useLanguage()
+  const navigate = useNavigate()
+  const location = useLocation()
   const modalTitle = useId()
   const dialog = useRef(null)
-  const [tab, setTab] = useState('all')
+  const [tabState, setTabState] = useState(() => {
+    if (role === 'pharmacyAdmin' && typeof window !== 'undefined') {
+      const requested = new URLSearchParams(window.location?.search || '').get('tab')
+      if (['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent'].includes(requested)) {
+        return { search: window.location?.search || '', tab: requested }
+      }
+    }
+    return { search: '', tab: 'all' }
+  })
+  const queryTab = role === 'pharmacyAdmin'
+    ? new URLSearchParams(location.search || '').get('tab')
+    : null
+  const validQueryTab = queryTab && ['all', 'unread', 'read', 'stock', 'expiry', 'purchase-orders', 'stock-transfers', 'sent'].includes(queryTab)
+    ? queryTab
+    : null
+  const tab = (validQueryTab && tabState.search === (location.search || ''))
+    ? tabState.tab
+    : (validQueryTab && tabState.search !== (location.search || '') ? validQueryTab : tabState.tab)
+  const setTab = (nextTab) => setTabState({ search: location.search || '', tab: nextTab })
   const [page, setPage] = useState(1)
   const [revision, setRevision] = useState(0)
   const [items, setItems] = useState([])
+  const [operationalAlerts, setOperationalAlerts] = useState([])
   const [counts, setCounts] = useState({})
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
+  const itemsRef = useRef([])
+  const operationalRef = useRef([])
   const [modalOpen, setModalOpen] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
@@ -126,58 +153,106 @@ export default function NotificationCenter({ role }) {
   const [actionBusy, setActionBusy] = useState(false)
   const viewDialog = useRef(null)
 
+  const adminPerms = useMemo(() => (role === 'pharmacyAdmin' ? readAdminPermissions() : {}), [role])
+  const canViewStock = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Stock', 'view')
+  const canViewPO = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Purchase Orders', 'view')
+  const canViewTransfer = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Stock Transfers', 'view')
+
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
+
+  useEffect(() => {
+    operationalRef.current = operationalAlerts
+  }, [operationalAlerts])
+
   useEffect(() => {
     if (!api) return
     const controller = new AbortController()
     let current = true
+    const isOperationalOnlyTab = role === 'pharmacyAdmin' && ['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab)
+    const shouldFetchOperational = role === 'pharmacyAdmin' && (tab === 'all' || isOperationalOnlyTab)
+    const hasExistingData = (isOperationalOnlyTab ? operationalRef.current.length > 0 : itemsRef.current.length > 0) && page === 1
+
     async function load() {
-      setLoading(true)
+      if (hasExistingData) setRefreshing(true)
+      else setLoading(true)
       setError('')
       try {
-        const response = await api.list({ folder: tab === 'sent' ? 'sent' : 'inbox', ...(tab === 'read' || tab === 'unread' ? { status: tab } : {}), page, pageSize: PAGE_SIZE }, { signal: controller.signal })
-        if (!current) return
-        const body = notificationBody(response)
-        const total = body.total ?? body.Total ?? body.totalCount ?? body.TotalCount ?? body.pagination?.total ?? body.count ?? body.Count
-        let incoming = notificationList(response).map((item) => normalizeNotification(item, tab === 'sent' ? 'sent' : 'inbox'))
+        const backendPromise = isOperationalOnlyTab
+          ? Promise.resolve(null)
+          : api.list(
+              { folder: tab === 'sent' ? 'sent' : 'inbox', ...(tab === 'read' || tab === 'unread' ? { status: tab } : {}), page, pageSize: PAGE_SIZE },
+              { signal: controller.signal }
+            )
+        const operationalPromise = shouldFetchOperational
+          ? fetchAdminOperationalAlerts({ scope: tab, signal: controller.signal }).catch((opErr) => {
+              if (opErr?.name === 'AbortError' || opErr?.name === 'CanceledError') throw opErr
+              return []
+            })
+          : Promise.resolve(null)
 
-        if (role === 'superAdmin' && tab !== 'sent') {
-          const localInquiries = getLocalInquiryNotifications(tab)
-          const formattedInquiries = localInquiries.map((inq) => ({
-            id: inq.id,
-            inquiryId: inq.inquiryId,
-            title: inq.title,
-            message: inq.message,
-            status: inq.status,
-            createdAt: inq.createdAt,
-            sender: inq.sender,
-            recipient: inq.recipient,
-            isPlanInquiry: true,
-          }))
-          incoming = [...formattedInquiries, ...incoming]
-        }
-        setItems((previous) => page === 1 ? incoming : [...previous, ...incoming.filter((item) => !item.id || !previous.some((old) => old.id === item.id))])
-        const nextCounts = body.counts || response?.counts || body.Counts || response?.Counts || {}
-        let unread = nextCounts.unread ?? nextCounts.Unread ?? body.unreadCount ?? response?.unreadCount ?? body.UnreadCount ?? response?.UnreadCount
+        const [response, opAlerts] = await Promise.all([backendPromise, operationalPromise])
+        if (!current || controller.signal.aborted) return
 
-        if (unread == null && typeof api.unreadCount === 'function' && !controller.signal.aborted) {
-          try {
-            const countRes = await api.unreadCount({ signal: controller.signal })
-            const countBody = countRes?.data ?? countRes
-            const fetched = countBody?.unreadCount ?? countBody?.UnreadCount ?? countBody?.counts?.unread
-            if (fetched != null && Number.isFinite(Number(fetched))) {
-              unread = Number(fetched)
-            }
-          } catch { /* unread fallback */ }
+        if (opAlerts !== null) {
+          setOperationalAlerts(opAlerts)
         }
 
-        setCounts({ ...nextCounts, ...(Number.isFinite(Number(unread)) && unread != null ? { unread: Number(unread) } : {}) })
-        if (unread != null && Number.isFinite(Number(unread))) window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role, unreadCount: Number(unread) } }))
-        setHasMore(total != null ? page * PAGE_SIZE < Number(total) : incoming.length === PAGE_SIZE)
+        if (response !== null) {
+          const body = notificationBody(response)
+          const total = body.total ?? body.Total ?? body.totalCount ?? body.TotalCount ?? body.pagination?.total ?? body.count ?? body.Count
+          let incoming = notificationList(response).map((rawItem) => {
+            const base = normalizeNotification(rawItem, tab === 'sent' ? 'sent' : 'inbox')
+            return role === 'pharmacyAdmin'
+              ? { ...base, ...inferBackendNotificationMeta(base, rawItem) }
+              : base
+          })
+
+          if (role === 'superAdmin' && tab !== 'sent') {
+            const localInquiries = getLocalInquiryNotifications(tab)
+            const formattedInquiries = localInquiries.map((inq) => ({
+              id: inq.id,
+              inquiryId: inq.inquiryId,
+              title: inq.title,
+              message: inq.message,
+              status: inq.status,
+              createdAt: inq.createdAt,
+              sender: inq.sender,
+              recipient: inq.recipient,
+              isPlanInquiry: true,
+            }))
+            incoming = [...formattedInquiries, ...incoming]
+          }
+          setItems((previous) => page === 1 ? incoming : [...previous, ...incoming.filter((item) => !item.id || !previous.some((old) => old.id === item.id))])
+          const nextCounts = body.counts || response?.counts || body.Counts || response?.Counts || {}
+          let unread = nextCounts.unread ?? nextCounts.Unread ?? body.unreadCount ?? response?.unreadCount ?? body.UnreadCount ?? response?.UnreadCount
+
+          if (unread == null && typeof api.unreadCount === 'function' && !controller.signal.aborted) {
+            try {
+              const countRes = await api.unreadCount({ signal: controller.signal })
+              const countBody = countRes?.data ?? countRes
+              const fetched = countBody?.unreadCount ?? countBody?.UnreadCount ?? countBody?.counts?.unread
+              if (fetched != null && Number.isFinite(Number(fetched))) {
+                unread = Number(fetched)
+              }
+            } catch { /* unread fallback */ }
+          }
+
+          setCounts({ ...nextCounts, ...(Number.isFinite(Number(unread)) && unread != null ? { unread: Number(unread) } : {}) })
+          if (unread != null && Number.isFinite(Number(unread))) window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role, unreadCount: Number(unread) } }))
+          setHasMore(total != null ? page * PAGE_SIZE < Number(total) : incoming.length === PAGE_SIZE)
+        } else {
+          setHasMore(false)
+        }
       } catch (requestError) {
         if (!current || controller.signal.aborted || requestError?.name === 'AbortError' || requestError?.name === 'CanceledError' || requestError?.code === 'ERR_CANCELED') return
         if (current) setError(notificationError(requestError))
       } finally {
-        if (current && !controller.signal.aborted) setLoading(false)
+        if (current && !controller.signal.aborted) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     }
     load()
@@ -231,29 +306,32 @@ export default function NotificationCenter({ role }) {
     function syncVisible() {
       if (document.visibilityState === 'hidden') return
       const now = Date.now()
-      // Throttle window focus revalidation (30s) to avoid cancelling in-flight requests or resetting pagination
+      // Throttle visibility/focus revalidation (30s) to avoid cancelling in-flight requests or resetting pagination
       if (now - lastSync < 30000) return
       lastSync = now
       setRevision((value) => value + 1)
     }
-    const timer = window.setInterval(syncVisible, 60000)
+    const timer = window.setInterval(syncVisible, 45000)
     window.addEventListener('focus', syncVisible)
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', syncVisible) }
+    document.addEventListener('visibilitychange', syncVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', syncVisible)
+      document.removeEventListener('visibilitychange', syncVisible)
+    }
   }, [modalOpen])
 
   function refresh() {
-    setLoading(true)
+    if (!items.length && !operationalAlerts.length) setLoading(true)
+    else setRefreshing(true)
     setPage(1)
-    setItems([])
     setRevision((value) => value + 1)
     window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role } }))
   }
 
   function changeTab(value) {
     if (value === tab) return
-    setItems([])
     setError('')
-    setLoading(true)
     setActionError('')
     setPage(1)
     setTab(value)
@@ -485,20 +563,146 @@ export default function NotificationCenter({ role }) {
     }
   }
 
-  const tabs = [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ...(canSend ? [['sent', 'Sent']] : [])]
+  const tabs = role === 'pharmacyAdmin'
+    ? [
+        ['all', 'All'],
+        ['unread', 'Unread'],
+        ['read', 'Read'],
+        ['stock', 'Stock Alerts'],
+        ['expiry', 'Expiry Alerts'],
+        ['purchase-orders', 'Purchase Orders'],
+        ['stock-transfers', 'Stock Transfers'],
+        ['sent', 'Sent'],
+      ]
+    : [['all', 'All'], ['unread', 'Unread'], ['read', 'Read'], ...(canSend ? [['sent', 'Sent']] : [])]
   const unread = counts.unread ?? items.filter((item) => item.status === 'unread').length
 
+  const displayedItems = useMemo(() => {
+    if (role !== 'pharmacyAdmin') return items
+    if (tab === 'unread' || tab === 'read' || tab === 'sent') return items
+    if (tab === 'all') {
+      const merged = [...items, ...operationalAlerts]
+      const seen = new Set()
+      return merged.filter((entry) => {
+        if (!entry.id) return true
+        if (seen.has(entry.id)) return false
+        seen.add(entry.id)
+        return true
+      })
+    }
+    const matchingBackend = items.filter((entry) => entry.category === tab)
+    const matchingOperational = operationalAlerts.filter((entry) => entry.category === tab)
+    const seen = new Set()
+    return [...matchingBackend, ...matchingOperational].filter((entry) => {
+      if (!entry.id) return true
+      if (seen.has(entry.id)) return false
+      seen.add(entry.id)
+      return true
+    })
+  }, [role, tab, items, operationalAlerts])
+
+  const tabCounts = useMemo(() => {
+    if (role !== 'pharmacyAdmin') return counts
+    return {
+      ...counts,
+      stock: operationalAlerts.filter((a) => a.category === 'stock').length || undefined,
+      expiry: operationalAlerts.filter((a) => a.category === 'expiry').length || undefined,
+      'purchase-orders': operationalAlerts.filter((a) => a.category === 'purchase-orders').length || undefined,
+      'stock-transfers': operationalAlerts.filter((a) => a.category === 'stock-transfers').length || undefined,
+    }
+  }, [role, counts, operationalAlerts])
+
+  function navigateToRecord(item) {
+    if (item.category === 'purchase-orders' && canViewPO) {
+      const q = item.searchTerm || item.purchaseOrderNumber || ''
+      navigate(q ? `/admin/purchase-orders?search=${encodeURIComponent(q)}` : '/admin/purchase-orders')
+    } else if (item.category === 'stock-transfers' && canViewTransfer) {
+      const q = item.searchTerm || item.transferNumber || ''
+      navigate(q ? `/admin/stock-transfers?search=${encodeURIComponent(q)}` : '/admin/stock-transfers')
+    } else if ((item.category === 'stock' || item.category === 'expiry') && canViewStock) {
+      const targetView = item.stockViewTarget || (item.category === 'expiry' ? 'near' : 'low')
+      const q = item.searchTerm || item.batchNumber || item.medicineCode || item.medicineName || ''
+      const params = new URLSearchParams({ view: targetView })
+      if (q) params.set('search', q)
+      navigate(`/admin/stock?${params.toString()}`)
+    }
+  }
+
   return <section className="notification-center">
-    <header className="notification-center-heading"><div><h1>Notifications</h1><p>{role === 'superAdmin' ? 'Create and send platform notifications.' : role === 'pharmacyAdmin' ? 'Read platform messages and send notifications to a specific pharmacist.' : 'Read notifications sent to you by your administrators.'}</p></div><div className="notification-center-actions"><button type="button" onClick={refresh} disabled={loading || busy}>Refresh</button><button type="button" onClick={() => changeNotification('all')} disabled={loading || busy || unread === 0}>Mark All Read</button>{canSend ? <button type="button" className="notification-center-send" onClick={() => openComposer()}><NotificationIcon send />Send Notification</button> : null}</div></header>
+    <header className="notification-center-heading"><div><h1>Notifications</h1><p>{role === 'superAdmin' ? 'Create and send platform notifications.' : role === 'pharmacyAdmin' ? 'Review inventory, expiry, purchase order, transfer alerts, and staff messages.' : 'Read notifications sent to you by your administrators.'}</p></div><div className="notification-center-actions"><button type="button" onClick={refresh} disabled={loading || refreshing || busy}>{refreshing ? 'Refreshing...' : 'Refresh'}</button><button type="button" onClick={() => changeNotification('all')} disabled={loading || busy || unread === 0}>Mark All Read</button>{canSend ? <button type="button" className="notification-center-send" onClick={() => openComposer()}><NotificationIcon send />Send Notification</button> : null}</div></header>
     {actionError ? <p className="notification-center-error" role="alert">{actionError}</p> : null}
     <div className="notification-center-panel">
-      <nav className="notification-center-tabs" aria-label="Notification filters">{tabs.map(([value, label]) => <button type="button" key={value} className={tab === value ? 'is-active' : ''} aria-pressed={tab === value} onClick={() => changeTab(value)}>{label}{counts[value] != null ? <b>{counts[value]}</b> : null}</button>)}</nav>
+      <nav className="notification-center-tabs" aria-label="Notification filters">{tabs.map(([value, label]) => <button type="button" key={value} className={tab === value ? 'is-active' : ''} aria-pressed={tab === value} onClick={() => changeTab(value)}>{label}{tabCounts[value] != null ? <b>{tabCounts[value]}</b> : null}</button>)}</nav>
       {error ? <div className="notification-center-error" role="alert"><p>{error}</p><button type="button" onClick={refresh}>Retry</button></div> : null}
       <div className="notification-center-list" aria-busy={loading}>
-        {items.map((item, index) => <article className={`notification-center-row is-${item.status}`} key={item.id || `missing-${index}`}><span className="notification-center-icon"><NotificationIcon send={item.status === 'sent'} /></span><div className="notification-center-copy"><h2 translate="no">{item.isPlanInquiry && <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '99px', background: '#ccfbf1', color: '#0f766e', fontSize: '10px', fontWeight: 800, marginRight: '8px' }}>Plan Inquiry</span>}{item.title}</h2><p translate="no">{item.message}</p>{(item.status === 'sent' ? item.recipient : item.sender) ? <small>{item.status === 'sent' ? 'To:' : 'From:'} <span translate="no">{item.status === 'sent' ? item.recipient : item.sender}</span></small> : null}</div><div className="notification-center-meta"><div className="notification-center-meta-top"><span className={`notification-center-status is-${item.status}`}>{item.status === 'sent' ? 'Sent' : item.status === 'read' ? 'Read' : 'Unread'}</span><time dateTime={item.createdAt || undefined}>{dateLabel(item.createdAt)}</time></div><div className="notification-center-row-actions">{isSubscriptionRequestNotification(item) ? <button type="button" className="notification-center-icon-btn is-view" onClick={() => openViewDetails(item)} title="View Request" aria-label="View Request"><EyeIcon /></button> : null}{role === 'pharmacyAdmin' && item.status !== 'sent' ? <button type="button" disabled={busy || !item.id} onClick={() => openComposer(item)}>Forward to Pharmacist</button> : null}{item.status === 'unread' ? <button type="button" disabled={busy || !item.id} onClick={() => changeNotification('read', item.id)}>Mark as Read</button> : null}{role === 'superAdmin' ? <button type="button" className="notification-center-icon-btn is-delete" disabled={busy || !item.id} onClick={() => changeNotification('delete', item.id)} title="Delete" aria-label="Delete"><TrashIcon /></button> : null}</div></div></article>)}
-        {loading ? <p className="notification-center-empty" role="status">Loading notifications...</p> : !error && !items.length ? <p className="notification-center-empty">No notifications available.</p> : null}
+        {displayedItems.map((item, index) => {
+          const severity = item.severity || 'normal'
+          const severityLabel = severity === 'critical' ? 'Critical' : severity === 'high' ? 'High' : 'Normal'
+          const metaPairs = role === 'pharmacyAdmin' ? [
+            item.medicineName ? ['Medicine', item.medicineName] : null,
+            item.medicineCode ? ['Code', item.medicineCode] : null,
+            item.batchNumber ? ['Batch', item.batchNumber] : null,
+            item.pharmacyName ? ['Pharmacy', item.pharmacyName] : null,
+            item.branchName ? ['Branch', item.branchName] : null,
+            item.availableQuantity != null && item.availableQuantity !== '' ? ['Available Qty', String(item.availableQuantity)] : null,
+            item.minimumStock != null && item.minimumStock !== '' ? ['Min Stock', String(item.minimumStock)] : null,
+            item.expiryDate ? ['Expiry Date', item.expiryDate] : null,
+            item.daysRemaining != null && item.daysRemaining !== '' ? ['Days Left', item.daysRemaining < 0 ? `Expired (${Math.abs(item.daysRemaining)}d ago)` : item.daysRemaining === 0 ? 'Today' : `${item.daysRemaining}d`] : null,
+            item.purchaseOrderNumber ? ['PO #', item.purchaseOrderNumber] : null,
+            item.transferNumber ? ['Transfer #', item.transferNumber] : null,
+            item.emailDeliveryStatus ? ['Email', item.emailDeliveryStatus] : null,
+          ].filter(Boolean) : []
+
+          return <article className={`notification-center-row is-${item.status}${role === 'pharmacyAdmin' && severity ? ` is-severity-${severity}` : ''}`} key={item.id || `missing-${index}`}>
+            <span className={`notification-center-icon${role === 'pharmacyAdmin' && severity ? ` is-severity-${severity}` : ''}`}><NotificationIcon send={item.status === 'sent'} /></span>
+            <div className="notification-center-copy">
+              <div className="notification-center-title-line">
+                <h2 translate="no">{item.isPlanInquiry && <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '99px', background: '#ccfbf1', color: '#0f766e', fontSize: '10px', fontWeight: 800, marginRight: '8px' }}>Plan Inquiry</span>}{item.title}</h2>
+                {role === 'pharmacyAdmin' && (item.isOperationalAlert || (item.category && item.category !== 'system')) ? (
+                  <span className={`notification-severity-badge is-${severity}`}>{severityLabel}</span>
+                ) : null}
+              </div>
+              <p translate="no">{item.message}</p>
+              {metaPairs.length > 0 ? (
+                <dl className="notification-center-fields" translate="no">
+                  {metaPairs.map(([label, val]) => (
+                    <div key={label} className="notification-center-field">
+                      <dt>{label}:</dt>
+                      <dd>{val}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              {(item.status === 'sent' ? item.recipient : item.sender) ? <small>{item.status === 'sent' ? 'To:' : 'From:'} <span translate="no">{item.status === 'sent' ? item.recipient : item.sender}</span></small> : null}
+            </div>
+            <div className="notification-center-meta">
+              <div className="notification-center-meta-top">
+                <span className={`notification-center-status is-${item.status}`}>
+                  {item.status === 'sent' ? 'Sent' : item.status === 'read' ? 'Read' : item.isOperationalAlert ? 'Live Alert' : 'Unread'}
+                </span>
+                <time dateTime={item.createdAt || undefined}>{dateLabel(item.createdAt)}</time>
+              </div>
+              <div className="notification-center-row-actions">
+                {role === 'pharmacyAdmin' && (item.category === 'stock' || item.category === 'expiry') && canViewStock ? (
+                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock</button>
+                ) : null}
+                {role === 'pharmacyAdmin' && item.category === 'purchase-orders' && canViewPO ? (
+                  <button type="button" onClick={() => navigateToRecord(item)}>View Purchase Order</button>
+                ) : null}
+                {role === 'pharmacyAdmin' && item.category === 'stock-transfers' && canViewTransfer ? (
+                  <button type="button" onClick={() => navigateToRecord(item)}>View Stock Transfer</button>
+                ) : null}
+                {isSubscriptionRequestNotification(item) ? <button type="button" className="notification-center-icon-btn is-view" onClick={() => openViewDetails(item)} title="View Request" aria-label="View Request"><EyeIcon /></button> : null}
+                {role === 'pharmacyAdmin' && item.status !== 'sent' ? <button type="button" disabled={busy || !item.id} onClick={() => openComposer(item)}>Forward to Pharmacist</button> : null}
+                {item.status === 'unread' && !item.isOperationalAlert ? <button type="button" disabled={busy || !item.id} onClick={() => changeNotification('read', item.id)}>Mark as Read</button> : null}
+                {role === 'superAdmin' ? <button type="button" className="notification-center-icon-btn is-delete" disabled={busy || !item.id} onClick={() => changeNotification('delete', item.id)} title="Delete" aria-label="Delete"><TrashIcon /></button> : null}
+              </div>
+            </div>
+          </article>
+        })}
+        {loading && !displayedItems.length ? <p className="notification-center-empty" role="status">Loading notifications...</p> : !error && !displayedItems.length ? <p className="notification-center-empty">No notifications available.</p> : null}
       </div>
-      {!error && hasMore ? <button className="notification-center-more" type="button" disabled={loading} onClick={() => { setLoading(true); setPage((value) => value + 1) }}>Load More</button> : null}
+      {!error && hasMore && !['stock', 'expiry', 'purchase-orders', 'stock-transfers'].includes(tab) ? <button className="notification-center-more" type="button" disabled={loading} onClick={() => { setLoading(true); setPage((value) => value + 1) }}>Load More</button> : null}
     </div>
     {modalOpen ? <div className="notification-center-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !sending) setModalOpen(false) }}><div className="notification-center-dialog" role="dialog" aria-modal="true" aria-labelledby={modalTitle} ref={dialog} onKeyDown={handleDialogKey}><form onSubmit={send}><header><div><p>New message</p><h2 id={modalTitle}>Send Notification</h2></div><button type="button" aria-label="Close" disabled={sending} onClick={() => setModalOpen(false)}>×</button></header>
       <label>Title<input name="title" required maxLength={200} value={form.title} disabled={sending} onChange={(event) => { const title = event.target.value; setForm((value) => ({ ...value, title })); setSendError('') }} placeholder="e.g. Low Stock Alert" /></label>

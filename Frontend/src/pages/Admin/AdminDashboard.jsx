@@ -626,7 +626,7 @@ function AdminDashboard() {
           val: lowStock,
           subText: 'All branches combined',
           badgeText: 'Alert',
-          route: '/admin/stock',
+          route: '/admin/stock?view=low',
           color: '#f59e0b',
           bgColor: '#fff7e6',
           borderColor: 'rgba(245, 158, 11, 0.2)',
@@ -699,27 +699,31 @@ function AdminDashboard() {
     }
     return days
   }, [salesFilter, dailySalesData, billsList])
-  const salesSeriesTotal = salesSeries.reduce((sum, day) => sum + day.amount, 0)
-  const salesSeriesTransactions = salesSeries.reduce((sum, day) => sum + day.transactions, 0)
-  const salesChartMax = Math.max(...salesSeries.map((day) => day.amount), 1)
+  const { salesSeriesTotal, salesSeriesTransactions, salesChartMax } = useMemo(() => ({
+    salesSeriesTotal: salesSeries.reduce((sum, day) => sum + day.amount, 0),
+    salesSeriesTransactions: salesSeries.reduce((sum, day) => sum + day.transactions, 0),
+    salesChartMax: Math.max(...salesSeries.map((day) => day.amount), 1),
+  }), [salesSeries])
 
-  const adminUser = (() => {
-    try {
-      return JSON.parse(sessionStorage.getItem('pharmacyAdminUser') || localStorage.getItem('pharmacyAdminUser') || '{}')
-    } catch { return {} }
-  })()
-  const pendingAuth = (() => {
-    try {
-      return JSON.parse(sessionStorage.getItem('__pms_admin_pending_auth') || localStorage.getItem('__pms_admin_pending_auth') || '{}')
-    } catch { return {} }
-  })()
-  const cleanEmail = String(adminUser?.email || pendingAuth?.email || '').trim().toLowerCase()
-  let rawName = String(adminUser?.name || adminUser?.fullName || '').trim()
-  if (!rawName && cleanEmail) {
-    const emailPrefix = cleanEmail.split('@')[0].replace(/[0-9._-]+$/, '')
-    rawName = emailPrefix ? emailPrefix.charAt(0).toUpperCase() + emailPrefix.slice(1) : ''
-  }
-  const adminName = rawName || 'Admin'
+  const adminName = useMemo(() => {
+    const adminUser = (() => {
+      try {
+        return JSON.parse(sessionStorage.getItem('pharmacyAdminUser') || localStorage.getItem('pharmacyAdminUser') || '{}')
+      } catch { return {} }
+    })()
+    const pendingAuth = (() => {
+      try {
+        return JSON.parse(sessionStorage.getItem('__pms_admin_pending_auth') || localStorage.getItem('__pms_admin_pending_auth') || '{}')
+      } catch { return {} }
+    })()
+    const cleanEmail = String(adminUser?.email || pendingAuth?.email || '').trim().toLowerCase()
+    let rawName = String(adminUser?.name || adminUser?.fullName || '').trim()
+    if (!rawName && cleanEmail) {
+      const emailPrefix = cleanEmail.split('@')[0].replace(/[0-9._-]+$/, '')
+      rawName = emailPrefix ? emailPrefix.charAt(0).toUpperCase() + emailPrefix.slice(1) : ''
+    }
+    return rawName || 'Admin'
+  }, [])
 
   return (
     <AdminLayout activeLabel="Dashboard" title="Admin Dashboard" subtitle="Admin / Dashboard">

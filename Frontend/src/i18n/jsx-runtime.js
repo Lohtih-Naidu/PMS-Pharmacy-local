@@ -5,7 +5,13 @@ import { translate, useLanguage } from './language.js'
 export { Fragment }
 
 const elements = new Map()
-const ignored = new Set(['script', 'style', 'code', 'pre'])
+const ignored = new Set([
+  'script', 'style', 'code', 'pre',
+  'svg', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'g',
+  'defs', 'linearGradient', 'radialGradient', 'stop', 'ellipse', 'clipPath',
+  'mask', 'use', 'pattern', 'symbol', 'marker', 'tspan',
+  'br', 'hr', 'wbr', 'col', 'colgroup',
+])
 const displayAttributes = ['placeholder', 'title', 'aria-label', 'alt', 'aria-description']
 
 function translateChildren(children, language) {
