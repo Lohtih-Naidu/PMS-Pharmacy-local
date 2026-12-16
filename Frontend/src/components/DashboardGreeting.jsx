@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import './DashboardGreeting.css'
 
 function timeOfDayForHour(hour) {
@@ -65,11 +65,11 @@ function DashboardGreeting({ role, name, subtitle, live = false, className = '' 
     return () => window.clearInterval(timer)
   }, [])
 
-  const displayName = name || resolveLoggedInUserName(role)
+  const displayName = useMemo(() => name || resolveLoggedInUserName(role), [name, role])
 
   return (
     <div className={`dashboard-greeting ${className}`.trim()}>
-      <img className="dashboard-greeting-logo" src={`/greeting-${timeOfDay}.png`} alt={`${greeting} illustration`} decoding="async" />
+      <img className="dashboard-greeting-logo" src={`/greeting-${timeOfDay}.png`} alt={`${greeting} illustration`} width="58" height="58" decoding="async" />
       <div className="dashboard-greeting-copy">
         <div className="dashboard-greeting-title-row">
           <h1>{greeting}, {displayName}!</h1>

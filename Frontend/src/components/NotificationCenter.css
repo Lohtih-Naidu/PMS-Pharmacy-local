@@ -297,5 +297,33 @@
   border-color: #ef4444 !important;
 }
 
-@media (max-width: 1100px) { .notification-center-row { grid-template-columns: 40px minmax(0, 1fr); } .notification-center-meta { grid-column: 2; align-items: flex-start; max-width: none; } .notification-center-meta-top, .notification-center-row-actions { justify-content: flex-start; } }
+@media (max-width: 1100px) { .notification-center-row { grid-template-columns: 40px minmax(0, 1fr); } .notification-center-meta { grid-column: 2; align-items: flex-start; max-width: none; } .notification-center-meta-top, .notification-center-row-actions { justify-content: flex-start; flex-wrap: wrap; } }
 @media (max-width: 600px) { .notification-center { padding: 8px; } .notification-center-panel { padding: 12px; } .notification-center-row { padding: 12px; gap: 10px; } .notification-center-heading h1 { font-size: 23px; } .notification-center-actions { width: 100%; } .notification-center-actions button { flex: 1 1 auto; } .notification-center-dialog { padding: 18px; } }
+
+/* Severity, operational card fields & dark-mode compatible badges */
+.notification-center-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.notification-center-title-line h2 { margin: 0; }
+.notification-severity-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 99px; font-size: 11px; font-weight: 800; letter-spacing: 0.02em; }
+.notification-severity-badge.is-critical { background: color-mix(in srgb, #ef4444 16%, var(--pms-surface, #fff)); color: #dc2626; border: 1px solid color-mix(in srgb, #ef4444 40%, transparent); }
+.notification-severity-badge.is-high { background: color-mix(in srgb, #f59e0b 16%, var(--pms-surface, #fff)); color: #b45309; border: 1px solid color-mix(in srgb, #f59e0b 40%, transparent); }
+.notification-severity-badge.is-normal { background: color-mix(in srgb, var(--pms-accent, #0ea5e9) 14%, var(--pms-surface, #fff)); color: var(--pms-accent-strong, #0369a1); border: 1px solid color-mix(in srgb, var(--pms-accent, #0ea5e9) 35%, transparent); }
+
+.notification-center-row.is-severity-critical { border-left-color: #ef4444; }
+.notification-center-row.is-severity-high { border-left-color: #f59e0b; }
+.notification-center-row.is-severity-normal { border-left-color: var(--pms-accent, #0bb5aa); }
+.notification-center-icon.is-severity-critical { background: color-mix(in srgb, #ef4444 14%, var(--pms-surface, #fff)); color: #dc2626; }
+.notification-center-icon.is-severity-high { background: color-mix(in srgb, #f59e0b 14%, var(--pms-surface, #fff)); color: #b45309; }
+.notification-center-status.is-live { background: color-mix(in srgb, var(--pms-accent, #0bb5aa) 14%, var(--pms-surface, #fff)); color: var(--pms-accent-strong, #007d79); }
+
+.notification-center-fields { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--pms-border, #cbd5e1) 18%, var(--pms-surface, #f8fafc)); font-size: 12px; }
+.notification-center-field { display: inline-flex; align-items: baseline; gap: 4px; }
+.notification-center-field dt { margin: 0; font-weight: 700; color: var(--pms-muted, #64748b); }
+.notification-center-field dd { margin: 0; font-weight: 600; color: var(--pms-text, #1e293b); }
+
+[data-pms-color-mode='dark'] .notification-severity-badge.is-critical { color: #fca5a5; }
+[data-pms-color-mode='dark'] .notification-severity-badge.is-high { color: #fcd34d; }
+[data-pms-color-mode='dark'] .notification-center-icon.is-severity-critical { color: #fca5a5; }
+[data-pms-color-mode='dark'] .notification-center-icon.is-severity-high { color: #fcd34d; }
+[data-pms-color-mode='dark'] .notification-center-status.is-read { background: color-mix(in srgb, #60a5fa 18%, var(--pms-surface, #0f172a)); color: #bfdbfe; }
+[data-pms-color-mode='dark'] .notification-center-status.is-unread { background: color-mix(in srgb, #34d399 18%, var(--pms-surface, #0f172a)); color: #a7f3d0; }
+[data-pms-color-mode='dark'] .notification-center-status.is-sent { background: color-mix(in srgb, #a78bfa 18%, var(--pms-surface, #0f172a)); color: #ddd6fe; }

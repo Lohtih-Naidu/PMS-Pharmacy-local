@@ -1,9 +1,9 @@
 import { confirmAction } from '../../components/confirmAction'
 import { useEffect, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
-import { listMedicines, disposeInventoryBatch } from '../../config/api'
+import { listMedicines, disposeInventoryBatch, getPharmacySettings } from '../../config/api'
 import AdminLayout from './AdminLayout'
 
 function normalizeList(response) {
@@ -66,12 +66,14 @@ function formatDaysLeft(daysLeft) {
 
 export default function ExpiryAlerts() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { showToast } = useToast()
   const [mode, setMode] = useState('alerts') // 'alerts' (all), 'near', 'expired'
+  const [expiryHorizonDays, setExpiryHorizonDays] = useState(30)
   const [allAlerts, setAllAlerts] = useState([])
   const [loading, setLoading] = useState(false)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [search, setSearch] = useState(() => new URLSearchParams(location.search || '').get('search') || '')
+  const [statusFilter, setStatusFilter] = useState(() => new URLSearchParams(location.search || '').get('status') || 'all')
   const [viewingItem, setViewingItem] = useState(null)
 
   async function handleDispose(item) {
@@ -90,15 +92,28 @@ export default function ExpiryAlerts() {
   }
 
   function handleEdit(item) {
-    showToast(`Redirecting to Stock to adjust batch ${item?.batchNo || ''}...`, 'info')
-    navigate('/admin/stock')
+    const batchOrName = item?.batchNo || item?.batchNumber || getMedicineName(item)
+    const targetView = item?.daysLeft !== null && item?.daysLeft < 0 ? 'expired' : 'near'
+    showToast(`Redirecting to Stock for ${getMedicineName(item)}...`, 'info')
+    navigate(`/admin/stock?view=${targetView}&search=${encodeURIComponent(batchOrName)}`)
   }
 
   async function loadAlerts() {
     setLoading(true)
     try {
-      const response = await listMedicines({ page: 1, pageSize: 1000 })
-      const alerts = normalizeList(response)
+      const [settingsRes, response] = await Promise.allSettled([
+        getPharmacySettings({ strictBackend: true }),
+        listMedicines({ page: 1, pageSize: 1000 }),
+      ])
+      const s = settingsRes.status === 'fulfilled' ? (settingsRes.value?.settings || settingsRes.value?.data?.settings || {}) : {}
+      const configuredDays = Number(s?.expiryAlertHorizonDays ?? s?.ExpiryAlertHorizonDays ?? s?.expiryAlertDays)
+      const horizon = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : 30
+      setExpiryHorizonDays(horizon)
+
+      const medPayload = response.status === 'fulfilled' ? response.value : []
+      if (response.status === 'rejected') throw response.reason
+
+      const alerts = normalizeList(medPayload)
         .map((m) => {
           const daysLeft = daysLeftOf(m)
           return {
@@ -110,7 +125,7 @@ export default function ExpiryAlerts() {
             status: daysLeft !== null && daysLeft < 0 ? 'expired' : 'near expiry',
           }
         })
-        .filter((m) => m.daysLeft !== null && m.daysLeft <= EXPIRY_ALERT_DAYS)
+        .filter((m) => m.daysLeft !== null && m.daysLeft <= horizon)
         .sort((a, b) => a.daysLeft - b.daysLeft)
 
       setAllAlerts(alerts)
@@ -154,13 +169,13 @@ export default function ExpiryAlerts() {
 
   function getStatusLabel(item) {
     if (item?.daysLeft !== null && item?.daysLeft < 0) return 'Expired'
-    if (item?.daysLeft !== null && item?.daysLeft <= EXPIRY_ALERT_DAYS) return 'Near Expiry'
+    if (item?.daysLeft !== null && item?.daysLeft <= expiryHorizonDays) return 'Near Expiry'
     return 'Safe'
   }
 
   function getStatusClass(item) {
     if (item?.daysLeft !== null && item?.daysLeft < 0) return 'expired'
-    if (item?.daysLeft !== null && item?.daysLeft <= EXPIRY_ALERT_DAYS) return 'near-expiry'
+    if (item?.daysLeft !== null && item?.daysLeft <= expiryHorizonDays) return 'near-expiry'
     return 'active'
   }
 
@@ -226,7 +241,7 @@ export default function ExpiryAlerts() {
               </div>
               <div className="expiry-card-text">
                 <span>Near Expiry ({nearCount})</span>
-                <small>Expiring within {EXPIRY_ALERT_DAYS} days</small>
+                <small>Expiring within {expiryHorizonDays} days</small>
               </div>
             </button>
 

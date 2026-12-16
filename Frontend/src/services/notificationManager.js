@@ -190,7 +190,7 @@ export function useNotificationCount(role) {
       setCount(0)
     }
 
-    // Stop polling and clean up when role/session changes or component unmounts
+    // Poll every 45s while tab is visible; stop polling and clean up on unmount/role change
     let pollTimer = null
     if (typeof window !== 'undefined') {
       pollTimer = window.setInterval(() => {
@@ -199,7 +199,7 @@ export function useNotificationCount(role) {
         if (currentActive && authTokenFor('', currentActive)) {
           fetchNotificationCount(currentActive)
         }
-      }, 60000)
+      }, 45000)
     }
 
     return () => {

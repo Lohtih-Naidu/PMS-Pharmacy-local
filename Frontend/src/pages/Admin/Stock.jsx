@@ -301,8 +301,15 @@ export default function Stock({ initialView }) {
     if (path.includes('valuation')) return 'valuation'
     if (path.includes('expired')) return 'expired'
     if (path.includes('inventory')) return 'inventory'
+    const queryView = new URLSearchParams(location.search || '').get('view')
+    if (['inventory', 'low', 'near', 'out', 'summary', 'transactions', 'valuation', 'expired'].includes(queryView)) {
+      return queryView
+    }
     return initialView || 'inventory'
   }
+
+  const initialQueryParams = new URLSearchParams(location.search || '')
+  const initialSearchQuery = initialQueryParams.get('search') || initialQueryParams.get('batch') || initialQueryParams.get('medicine') || ''
 
   const [view, setView] = useState(getViewFromPath) // inventory, low, near, out, summary, transactions, valuation
   const [items, setItems] = useState(() => {
@@ -312,10 +319,22 @@ export default function Stock({ initialView }) {
   const [medicinesList, setMedicinesList] = useState(() => readLocalMedicines())
   const [summaryData, setSummaryData] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(initialSearchQuery)
   const [categoryFilter, setCategoryFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [expiryFilter, setExpiryFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const v = getViewFromPath()
+    if (v === 'low') return 'low stock'
+    if (v === 'out') return 'out of stock'
+    return initialQueryParams.get('status') || 'all'
+  })
+  const [expiryFilter, setExpiryFilter] = useState(() => {
+    const v = getViewFromPath()
+    if (v === 'near') return 'near'
+    if (v === 'expired') return 'expired'
+    return initialQueryParams.get('expiry') || 'all'
+  })
+  const [pageState, setPageState] = useState({ key: '', page: 1 })
+  const [pageSize, setPageSize] = useState(50)
 
   // Modals state
   const [addStockOpen, setAddStockOpen] = useState(false)
@@ -363,6 +382,50 @@ export default function Stock({ initialView }) {
     reorderLevel: ''
   })
 
+  function updateSummaryMetricsFromResponses(dashRes, meds, inv, expInv) {
+    const data = dashRes?.status === 'fulfilled' ? (dashRes.value?.data?.dashboard || dashRes.value?.data || dashRes.value || {}) : {}
+    const combinedInv = [...inv, ...expInv]
+    const allStockItems = meds.length > 0 ? meds : (combinedInv.length > 0 ? combinedInv : readLocalMedicines())
+
+    const now = Date.now()
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000
+
+    const calcTotalMedicines = Math.max(meds.length, inv.length, allStockItems.length)
+    const inStockMeds = allStockItems.filter((item) => {
+      const qty = Number(item?.quantity ?? item?.stock ?? item?.stockQuantity ?? item?.initialStockCount ?? item?.qty ?? 0) || 0
+      const st = String(item?.status || '').toLowerCase()
+      return !st.includes('inactive') && !st.includes('out') && qty > 0
+    }).length
+    const calcTotalStock = inStockMeds > 0 ? inStockMeds : calcTotalMedicines
+    const calcLowStock = allStockItems.filter((item) => {
+      const qty = Number(item?.quantity ?? item?.stock ?? item?.stockQuantity ?? item?.initialStockCount ?? item?.qty ?? 0) || 0
+      const reorder = Number(item?.reorderLevel ?? item?.minStock ?? item?.minimumStock ?? 5)
+      return qty > 0 && qty <= reorder
+    }).length
+    const calcNearExpiry = allStockItems.filter((item) => {
+      const raw = item?.expiryDate || item?.ExpiryDate || item?.expiresAt || item?.ExpiresAt || item?.expiry || item?.Expiry
+      const d = parseFlexibleDate(raw)
+      if (!d) return false
+      const diff = d.getTime() - now
+      return diff > 0 && diff <= thirtyDaysMs
+    }).length
+    const calcExpired = allStockItems.filter((item) => {
+      const raw = item?.expiryDate || item?.ExpiryDate || item?.expiresAt || item?.ExpiresAt || item?.expiry || item?.Expiry
+      const d = parseFlexibleDate(raw)
+      if (!d) return false
+      const diff = d.getTime() - now
+      return diff <= 0
+    }).length
+
+    setMetrics({
+      totalMedicines: Math.max(Number(data?.totalMedicines || data?.medicinesCount || 0), calcTotalMedicines),
+      totalStock: calcTotalStock,
+      lowStock: calcLowStock || Number(data?.lowStockMedicines || data?.lowStockCount || 0),
+      nearExpiry: calcNearExpiry || Number(data?.nearExpiryBatches || data?.nearExpiryCount || 0),
+      expired: calcExpired || Number(data?.expiredBatches || data?.expiredCount || 0)
+    })
+  }
+
   async function loadSummaryMetrics() {
     try {
       const [dashRes, medRes, invRes, expInvRes] = await Promise.allSettled([
@@ -371,7 +434,6 @@ export default function Stock({ initialView }) {
         getInventory(),
         getExpiredInventory(),
       ])
-      const data = dashRes.status === 'fulfilled' ? (dashRes.value?.data?.dashboard || dashRes.value?.data || dashRes.value || {}) : {}
       let meds = medRes.status === 'fulfilled' ? normalizeList(medRes.value) : []
       const localMeds = readLocalMedicines()
       const mergedMedsMap = new Map()
@@ -393,52 +455,13 @@ export default function Stock({ initialView }) {
       meds = Array.from(mergedMedsMap.values())
       const inv = invRes.status === 'fulfilled' ? normalizeList(invRes.value) : []
       const expInv = expInvRes.status === 'fulfilled' ? normalizeList(expInvRes.value) : []
-      const combinedInv = [...inv, ...expInv]
-      const allStockItems = meds.length > 0 ? meds : (combinedInv.length > 0 ? combinedInv : readLocalMedicines())
-
-      const now = Date.now()
-      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000
-
-      const calcTotalMedicines = Math.max(meds.length, inv.length, allStockItems.length)
-      const inStockMeds = allStockItems.filter((item) => {
-        const qty = Number(item?.quantity ?? item?.stock ?? item?.stockQuantity ?? item?.initialStockCount ?? item?.qty ?? 0) || 0
-        const st = String(item?.status || '').toLowerCase()
-        return !st.includes('inactive') && !st.includes('out') && qty > 0
-      }).length
-      const calcTotalStock = inStockMeds > 0 ? inStockMeds : calcTotalMedicines
-      const calcLowStock = allStockItems.filter((item) => {
-        const qty = Number(item?.quantity ?? item?.stock ?? item?.stockQuantity ?? item?.initialStockCount ?? item?.qty ?? 0) || 0
-        const reorder = Number(item?.reorderLevel ?? item?.minStock ?? item?.minimumStock ?? 5)
-        return qty > 0 && qty <= reorder
-      }).length
-      const calcNearExpiry = allStockItems.filter((item) => {
-        const raw = item?.expiryDate || item?.ExpiryDate || item?.expiresAt || item?.ExpiresAt || item?.expiry || item?.Expiry
-        const d = parseFlexibleDate(raw)
-        if (!d) return false
-        const diff = d.getTime() - now
-        return diff > 0 && diff <= thirtyDaysMs
-      }).length
-      const calcExpired = allStockItems.filter((item) => {
-        const raw = item?.expiryDate || item?.ExpiryDate || item?.expiresAt || item?.ExpiresAt || item?.expiry || item?.Expiry
-        const d = parseFlexibleDate(raw)
-        if (!d) return false
-        const diff = d.getTime() - now
-        return diff <= 0
-      }).length
-
-      setMetrics({
-        totalMedicines: Math.max(Number(data?.totalMedicines || data?.medicinesCount || 0), calcTotalMedicines),
-        totalStock: calcTotalStock,
-        lowStock: calcLowStock || Number(data?.lowStockMedicines || data?.lowStockCount || 0),
-        nearExpiry: calcNearExpiry || Number(data?.nearExpiryBatches || data?.nearExpiryCount || 0),
-        expired: calcExpired || Number(data?.expiredBatches || data?.expiredCount || 0)
-      })
+      updateSummaryMetricsFromResponses(dashRes, meds, inv, expInv)
     } catch (e) {
       console.log('Unable to load Stock metrics:', e.message)
     }
   }
 
-  async function load(nextView = view) {
+  async function load(nextView = view, { includeMetrics = false } = {}) {
     setLoading(true)
     setView(nextView)
     try {
@@ -447,12 +470,14 @@ export default function Stock({ initialView }) {
           summary: getInventorySummary,
           valuation: getInventoryValuation,
         }
-        let response = null
-        try {
-          response = await loaders[nextView]()
-        } catch (e) {
-          console.warn(`Stock: ${nextView} loader failed:`, e.message)
-        }
+        const [summaryResult] = await Promise.allSettled([
+          loaders[nextView]().catch((e) => {
+            console.warn(`Stock: ${nextView} loader failed:`, e.message)
+            return null
+          }),
+          includeMetrics ? loadSummaryMetrics() : Promise.resolve(),
+        ])
+        const response = summaryResult.status === 'fulfilled' ? summaryResult.value : null
         const data = response?.data || response
         if (data && typeof data === 'object' && Object.keys(data).length > 0) {
           setSummaryData(data)
@@ -478,19 +503,22 @@ export default function Stock({ initialView }) {
         }
         setItems([])
       } else if (nextView === 'transactions') {
-        const response = await getInventoryTransactions().catch(() => [])
+        const [txResult] = await Promise.allSettled([
+          getInventoryTransactions().catch(() => []),
+          includeMetrics ? loadSummaryMetrics() : Promise.resolve(),
+        ])
+        const response = txResult.status === 'fulfilled' ? txResult.value : []
         setItems(normalizeList(response))
         setSummaryData(null)
       } else {
-        // For stock inventory views: 'inventory', 'low', 'near', 'out', 'expired'
-        // Always load full medicines catalogue (contains all uploaded/added medicines)
-        // AND backend inventory batches
+        // Fetch catalogue, active inventory view, expired batches, and dashboard metrics in one deduplicated pass
         const isExpiredView = nextView === 'expired'
         const isNearView = nextView === 'near'
         const isLowView = nextView === 'low'
         const isOutView = nextView === 'out'
+        const isDefaultInventoryView = !isLowView && !isNearView && !isOutView && !isExpiredView
 
-        const [medResponse, invResponse, expInvResponse] = await Promise.allSettled([
+        const [medResponse, invResponse, expInvResponse, dashResponse] = await Promise.allSettled([
           listMedicines(),
           isLowView
             ? getLowStockInventory()
@@ -501,9 +529,10 @@ export default function Stock({ initialView }) {
             : isExpiredView
             ? getExpiredInventory()
             : getInventory(),
-          !isLowView && !isNearView && !isOutView && !isExpiredView
+          isDefaultInventoryView
             ? getExpiredInventory().catch(() => [])
-            : Promise.resolve([]),
+            : (!isExpiredView && includeMetrics ? getExpiredInventory().catch(() => []) : Promise.resolve([])),
+          includeMetrics ? getPharmacyAdminDashboard().catch(() => null) : Promise.resolve(null),
         ])
 
         if (medResponse.status === 'rejected') {
@@ -534,17 +563,23 @@ export default function Stock({ initialView }) {
         meds = Array.from(mergedMedsMap.values())
         setMedicinesList(meds)
         let invList = invResponse.status === 'fulfilled' ? normalizeList(invResponse.value) : []
-        if (expInvResponse && expInvResponse.status === 'fulfilled') {
-          const expiredBatches = normalizeList(expInvResponse.value)
-          if (expiredBatches && expiredBatches.length) {
-            const existingBatchIds = new Set(invList.map((b) => String(b?.id || b?._id || b?.batchId || b?.batchNo || '')))
-            expiredBatches.forEach((eb) => {
-              const ebId = String(eb?.id || eb?._id || eb?.batchId || eb?.batchNo || '')
-              if (!ebId || !existingBatchIds.has(ebId)) {
-                invList.push(eb)
-              }
-            })
-          }
+        const expInvList = expInvResponse && expInvResponse.status === 'fulfilled' ? normalizeList(expInvResponse.value) : []
+        if (expInvList.length) {
+          const existingBatchIds = new Set(invList.map((b) => String(b?.id || b?._id || b?.batchId || b?.batchNo || '')))
+          expInvList.forEach((eb) => {
+            const ebId = String(eb?.id || eb?._id || eb?.batchId || eb?.batchNo || '')
+            if (!ebId || !existingBatchIds.has(ebId)) {
+              invList.push(eb)
+            }
+          })
+        }
+        if (includeMetrics) {
+          updateSummaryMetricsFromResponses(
+            dashResponse,
+            meds,
+            isExpiredView ? [] : invList,
+            isExpiredView ? invList : expInvList
+          )
         }
 
         // Create quick lookup for medicines by id, code, and name
@@ -615,11 +650,13 @@ export default function Stock({ initialView }) {
   }
 
   function handleNavigate(route, targetView) {
+    setPageState({ key: '', page: 1 })
     if (targetView === 'summary' || targetView === 'valuation' || targetView === 'transactions') {
       setView(targetView)
-      load(targetView)
       if (location.pathname !== route) {
         navigate(route)
+      } else {
+        load(targetView)
       }
       return
     }
@@ -645,20 +682,24 @@ export default function Stock({ initialView }) {
       setExpiryFilter('all')
     }
 
-    load('inventory')
     if (location.pathname !== route) {
       navigate(route)
+    } else {
+      load(targetView)
     }
   }
 
   useEffect(() => {
+    const params = new URLSearchParams(location.search || '')
+    const querySearch = params.get('search') || params.get('batch') || params.get('medicine')
+    if (querySearch !== null) {
+      setSearch(querySearch)
+    }
     const target = getViewFromPath()
-    loadSummaryMetrics()
-    load(target)
+    load(target, { includeMetrics: true })
 
     function handleSync() {
-      loadSummaryMetrics()
-      load(view)
+      load(getViewFromPath(), { includeMetrics: true })
     }
     window.addEventListener('pms:stock-updated', handleSync)
     window.addEventListener('pms:medicines-updated', handleSync)
@@ -668,7 +709,7 @@ export default function Stock({ initialView }) {
       window.removeEventListener('pms:medicines-updated', handleSync)
       window.removeEventListener('storage', handleSync)
     }
-  }, [location.pathname, view])
+  }, [location.pathname, location.search])
 
   // Computed display metrics that always reflect current stock items and medicines catalogue
   const displayMetrics = useMemo(() => {
@@ -803,6 +844,19 @@ export default function Stock({ initialView }) {
       return matchesSearch && matchesCategory && matchesStatus && matchesExpiry
     })
   }, [items, deferredSearch, categoryFilter, statusFilter, expiryFilter])
+
+  const filterKey = `${deferredSearch}|${categoryFilter}|${statusFilter}|${expiryFilter}|${view}`
+  const activePage = pageState.key === filterKey ? pageState.page : 1
+  const totalPages = useMemo(
+    () => (pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredItems.length / pageSize))),
+    [filteredItems.length, pageSize]
+  )
+  const currentPage = Math.min(activePage, totalPages)
+  const paginatedItems = useMemo(() => {
+    if (pageSize === 'all') return filteredItems
+    const start = (currentPage - 1) * pageSize
+    return filteredItems.slice(start, start + pageSize)
+  }, [filteredItems, currentPage, pageSize])
 
   // Form Submissions
   async function handleAddStockSubmit(e) {
@@ -1355,7 +1409,7 @@ export default function Stock({ initialView }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredItems.length ? filteredItems.map((item, index) => (
+                    {paginatedItems.length ? paginatedItems.map((item, index) => (
                       <tr key={getId(item, index)}>
                         <td><code>{item?.transactionId || item?._id || '-'}</code></td>
                         <td>{getExpiryDate(item)}</td>
@@ -1406,9 +1460,9 @@ export default function Stock({ initialView }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredItems.length ? filteredItems.map((item, index) => (
+                    {paginatedItems.length ? paginatedItems.map((item, index) => (
                       <tr key={getId(item, index)}>
-                        <td>{index + 1}</td>
+                        <td>{(pageSize === 'all' ? 0 : (currentPage - 1) * pageSize) + index + 1}</td>
                         <td><div style={{ fontWeight: 600, color: '#1e293b' }}>{getMedicineName(item)}</div></td>
                         <td>{getGenericName(item)}</td>
                         <td>{getCategory(item)}</td>
@@ -1446,6 +1500,33 @@ export default function Stock({ initialView }) {
                     )}
                   </tbody>
                 </table>
+                {filteredItems.length > 0 && (
+                  <div className="audit-footer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', padding: '12px 16px', borderTop: '1px solid #e2e8f0' }}>
+                    <span style={{ fontSize: '13px', color: '#64748b' }}>
+                      Showing {pageSize === 'all' ? 1 : (currentPage - 1) * pageSize + 1} to {pageSize === 'all' ? filteredItems.length : Math.min(currentPage * pageSize, filteredItems.length)} of {filteredItems.length} items
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <select
+                        value={String(pageSize)}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setPageSize(val === 'all' ? 'all' : Number(val))
+                          setPageState({ key: filterKey, page: 1 })
+                        }}
+                        aria-label="Rows per page"
+                        style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                      >
+                        <option value="25">25 / page</option>
+                        <option value="50">50 / page</option>
+                        <option value="100">100 / page</option>
+                        <option value="all">All</option>
+                      </select>
+                      <button type="button" className="stock-btn stock-btn-secondary" disabled={currentPage <= 1} onClick={() => setPageState({ key: filterKey, page: Math.max(1, currentPage - 1) })}>Prev</button>
+                      <strong style={{ fontSize: '13px' }}>Page {currentPage} of {totalPages}</strong>
+                      <button type="button" className="stock-btn stock-btn-secondary" disabled={currentPage >= totalPages} onClick={() => setPageState({ key: filterKey, page: Math.min(totalPages, currentPage + 1) })}>Next</button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>

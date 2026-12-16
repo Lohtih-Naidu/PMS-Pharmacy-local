@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
 import AdminLayout from './AdminLayout'
@@ -40,6 +41,7 @@ function getItemId(item) {
 
 export default function PurchaseOrders() {
   const { showToast } = useToast()
+  const location = useLocation()
   const [items, setItems] = useState(() => {
     try {
       const local = readLocalPurchaseOrders()
@@ -50,8 +52,17 @@ export default function PurchaseOrders() {
   })
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(() => {
+    const params = new URLSearchParams(location.search || '')
+    return params.get('search') || params.get('po') || ''
+  })
   const [suppliers, setSuppliers] = useState([])
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '')
+    const querySearch = params.get('search') || params.get('po')
+    if (querySearch) setSearch(querySearch)
+  }, [location.search])
 
   // Modal states
   const [viewingItem, setViewineItem] = useState(null)
