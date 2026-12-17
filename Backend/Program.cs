@@ -25,14 +25,21 @@ QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
 
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    var connectionString =
+    var rawConnectionString =
         builder.Configuration.GetConnectionString(
             "DefaultConnection")
         ?? throw new InvalidOperationException(
             "DefaultConnection is missing.");
 
-    options.UseSqlServer(
+    var csBuilder = new MySqlConnector.MySqlConnectionStringBuilder(rawConnectionString)
+    {
+        ConvertZeroDateTime = true
+    };
+    var connectionString = csBuilder.ConnectionString;
+
+    options.UseMySql(
      connectionString,
+     ServerVersion.AutoDetect(connectionString),
      sqlOptions =>
      {
          // Increase SQL command timeout to 180 seconds

@@ -27,7 +27,7 @@ public sealed class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
                 "ConnectionStrings:DefaultConnection was not found. Configure it in appsettings.json, User Secrets, or an environment variable.");
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer(connectionString, sql =>
+            .UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 36)), sql =>
                 sql.MigrationsAssembly(typeof(AppDbContext).Assembly.GetName().Name))
             .Options;
 

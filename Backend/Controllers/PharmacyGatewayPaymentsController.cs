@@ -101,8 +101,9 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
     // All checkout writes take the same bill lock before reading or updating the ledger.
     private Task<PharmacyBill?> LockBill(PharmacyBill bill, CancellationToken ct) =>
         _db.PharmacyBills.FromSqlInterpolated($"""
-            SELECT * FROM [PharmacyBills] WITH (UPDLOCK)
-            WHERE [Id] = {bill.Id} AND [PharmacyId] = {bill.PharmacyId} AND [BranchId] = {bill.BranchId}
+            SELECT * FROM `PharmacyBills`
+            WHERE `Id` = {bill.Id} AND `PharmacyId` = {bill.PharmacyId} AND `BranchId` = {bill.BranchId}
+            FOR UPDATE
             """).SingleOrDefaultAsync(ct);
 
     private Task<PharmacyGatewayAttempt?> BlockingAttempt(PharmacyBill bill, CancellationToken ct) =>
@@ -292,7 +293,7 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         {
             throw;
         }
-        catch (Microsoft.Data.SqlClient.SqlException ex)
+        catch (MySqlConnector.MySqlException ex)
         {
             _logger.LogError(ex, "Database error while rendering invoice PDF for BillId={BillId}, PharmacyId={PharmacyId}, BranchId={BranchId}, TraceId={TraceId}",
                 billId, bill!.PharmacyId, bill.BranchId, traceId);

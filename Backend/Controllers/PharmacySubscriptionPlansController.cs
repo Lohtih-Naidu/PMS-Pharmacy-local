@@ -4,8 +4,8 @@ using AuthDemo.Data;
 using AuthDemo.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
 
 namespace AuthDemo.Controllers;
 
@@ -57,7 +57,7 @@ public sealed class PharmacySubscriptionPlansController(AppDbContext db) : Contr
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException exception) when (exception.InnerException is
-            SqlException { Number: 2601 or 2627 })
+            MySqlException { Number: 1062 })
         {
             return Conflict(new { message = "A subscription plan with this code already exists." });
         }

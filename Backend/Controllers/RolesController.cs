@@ -6,8 +6,8 @@ using AuthDemo.Helpers;
 using AuthDemo.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
 
 namespace AuthDemo.Controllers;
 
@@ -70,7 +70,7 @@ public sealed class RolesController(AppDbContext db, PharmacyPermissionChecker p
             .Select(x => (int?)x.ExistingUserId).SingleOrDefaultAsync(ct);
         if (internalId == null) return NotFound();
         var pharmacist = await db.Users
-            .FromSqlInterpolated($"SELECT * FROM [Users] WITH (UPDLOCK) WHERE [Id] = {internalId.Value}")
+            .FromSqlInterpolated($"SELECT * FROM `Users` WHERE `Id` = {internalId.Value} FOR UPDATE")
             .AsNoTracking().SingleOrDefaultAsync(x =>
                 x.PharmacyId == PharmacyId && x.Role == "Pharmacist" && x.IsActive && x.AccountStatus == "Active", ct);
         if (pharmacist == null) return NotFound();
@@ -134,7 +134,7 @@ public sealed class RolesController(AppDbContext db, PharmacyPermissionChecker p
         {
             await db.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException exception) when (exception.InnerException is SqlException { Number: 2601 or 2627 })
+        catch (DbUpdateException exception) when (exception.InnerException is MySqlException { Number: 1062 })
         {
             return Conflict(new { message = "A role template with this name already exists." });
         }

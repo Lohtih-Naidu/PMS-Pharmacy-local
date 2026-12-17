@@ -1297,69 +1297,76 @@ public class PharmacyController : PharmacyApiControllerBase
             });
         }
 
+        var branchLockName = $"BranchIdentity-{PharmacyId}";
         await using var branchNumberTx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
-        await _db.Database.ExecuteSqlInterpolatedAsync($"DECLARE @r int; EXEC @r = sp_getapplock @Resource = {"BranchIdentity-" + PharmacyId}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = {15000}; IF @r < 0 THROW 51000, 'Unable to allocate branch ID', 1;");
-        var nextBranchNumber = (await _db.PharmacyBranchIdentities.Where(x => x.PharmacyId == PharmacyId).MaxAsync(x => (int?)x.BranchId)) ?? 0;
+        var lockAcquired = await _db.Database.SqlQuery<int?>($"SELECT GET_LOCK({branchLockName}, 15) AS `Value`").SingleAsync();
+        if (lockAcquired != 1)
+            throw new InvalidOperationException("Unable to allocate branch ID.");
 
-        var branch =
-            new AuthDemo.Models.Branch
-            {
-                // Never accept PharmacyId from the client.
-                PharmacyId = PharmacyId,
-
-                // Standalone PMS branch does not require Hospital.
-
-                Name = branchName,
-
-                Phone =
-                    string.IsNullOrWhiteSpace(dto.Phone)
-                        ? null
-                        : dto.Phone.Trim(),
-
-                Email =
-                    string.IsNullOrWhiteSpace(dto.Email)
-                        ? null
-                        : dto.Email.Trim(),
-
-                Address =
-                    string.IsNullOrWhiteSpace(dto.Address)
-                        ? null
-                        : dto.Address.Trim(),
-
-                City =
-                    string.IsNullOrWhiteSpace(dto.City)
-                        ? null
-                        : dto.City.Trim(),
-
-                State =
-                    string.IsNullOrWhiteSpace(dto.State)
-                        ? null
-                        : dto.State.Trim(),
-
-                District =
-                    string.IsNullOrWhiteSpace(dto.District)
-                        ? null
-                        : dto.District.Trim(),
-
-                Country =
-                    string.IsNullOrWhiteSpace(dto.Country)
-                        ? null
-                        : dto.Country.Trim(),
-
-                PostalCode =
-                    string.IsNullOrWhiteSpace(dto.PostalCode)
-                        ? null
-                        : dto.PostalCode.Trim(),
-
-                IsActive = true,
-                SourceSystem = "PharmacyStandalone",
-                CreatedAt = DateTime.UtcNow
-            };
-
-        _db.Branches.Add(branch);
-        await _db.SaveChangesAsync();
-
+        AuthDemo.Models.Branch branch;
+        var nextBranchNumber = 0;
+        try
         {
+            nextBranchNumber = (await _db.PharmacyBranchIdentities.Where(x => x.PharmacyId == PharmacyId).MaxAsync(x => (int?)x.BranchId)) ?? 0;
+
+            branch =
+                new AuthDemo.Models.Branch
+                {
+                    // Never accept PharmacyId from the client.
+                    PharmacyId = PharmacyId,
+
+                    // Standalone PMS branch does not require Hospital.
+
+                    Name = branchName,
+
+                    Phone =
+                        string.IsNullOrWhiteSpace(dto.Phone)
+                            ? null
+                            : dto.Phone.Trim(),
+
+                    Email =
+                        string.IsNullOrWhiteSpace(dto.Email)
+                            ? null
+                            : dto.Email.Trim(),
+
+                    Address =
+                        string.IsNullOrWhiteSpace(dto.Address)
+                            ? null
+                            : dto.Address.Trim(),
+
+                    City =
+                        string.IsNullOrWhiteSpace(dto.City)
+                            ? null
+                            : dto.City.Trim(),
+
+                    State =
+                        string.IsNullOrWhiteSpace(dto.State)
+                            ? null
+                            : dto.State.Trim(),
+
+                    District =
+                        string.IsNullOrWhiteSpace(dto.District)
+                            ? null
+                            : dto.District.Trim(),
+
+                    Country =
+                        string.IsNullOrWhiteSpace(dto.Country)
+                            ? null
+                            : dto.Country.Trim(),
+
+                    PostalCode =
+                        string.IsNullOrWhiteSpace(dto.PostalCode)
+                            ? null
+                            : dto.PostalCode.Trim(),
+
+                    IsActive = true,
+                    SourceSystem = "PharmacyStandalone",
+                    CreatedAt = DateTime.UtcNow
+                };
+
+            _db.Branches.Add(branch);
+            await _db.SaveChangesAsync();
+
             _db.PharmacyBranchIdentities.Add(new PharmacyBranchIdentity
             {
                 PharmacyId = PharmacyId,
@@ -1367,8 +1374,12 @@ public class PharmacyController : PharmacyApiControllerBase
                 ExistingBranchId = branch.Id
             });
             await _db.SaveChangesAsync();
+            await branchNumberTx.CommitAsync();
         }
-        await branchNumberTx.CommitAsync();
+        finally
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT RELEASE_LOCK({branchLockName})");
+        }
 
         return StatusCode(
             StatusCodes.Status201Created,

@@ -147,8 +147,9 @@ public sealed class PharmacyInvoiceFinalizationService(
 
         var seq = await db.PharmacyInvoiceSequences
             .FromSqlInterpolated($"""
-                SELECT * FROM [PharmacyInvoiceSequences] WITH (UPDLOCK, HOLDLOCK)
-                WHERE [PharmacyId] = {bill.PharmacyId} AND [BranchId] = {bill.BranchId} AND [FinancialYear] = {fy}
+                SELECT * FROM `PharmacyInvoiceSequences`
+                WHERE `PharmacyId` = {bill.PharmacyId} AND `BranchId` = {bill.BranchId} AND `FinancialYear` = {fy}
+                FOR UPDATE
                 """)
             .SingleOrDefaultAsync(ct);
 
