@@ -7,6 +7,7 @@ import {
   getPharmacySettings, updatePharmacySettings, getPharmacyAdminAssignmentStatus, scopedKey,
   getPharmacyGatewaySettings, updatePharmacyGatewaySettings, getPharmacyBankDetails, updatePharmacyBankDetails,
   listBranchPaymentSettings, verifyBranchPaymentSettings,
+  getAdminNotificationSettings, updateAdminNotificationSettings, sendAdminTestNotificationEmail,
 } from '../../config/api'
 import './Settings.css'
 
@@ -158,9 +159,29 @@ export default function Settings() {
   
   const [settings, setSettings] = useState(getInitialSettings)
 
+  const [notifSettings, setNotifSettings] = useState({
+    adminEmail: '',
+    lowStockInApp: true,
+    lowStockEmail: true,
+    outOfStockInApp: true,
+    outOfStockEmail: true,
+    nearExpiryInApp: true,
+    nearExpiryEmail: true,
+    expiredStockInApp: true,
+    expiredStockEmail: true,
+    purchaseOrderInApp: true,
+    purchaseOrderEmail: true,
+    stockTransferInApp: true,
+    stockTransferEmail: true,
+    expiryWarningDays: 30,
+  })
+  const [notifLoaded, setNotifLoaded] = useState(false)
+  const [notifError, setNotifError] = useState('')
+  const [testingEmail, setTestingEmail] = useState(false)
+
   const adminRecipientEmail = useMemo(
-    () => getAuthenticatedAdminEmail() || settings.email || '',
-    [settings.email]
+    () => notifSettings.adminEmail || getAuthenticatedAdminEmail() || settings.email || '',
+    [notifSettings.adminEmail, settings.email]
   )
 
   useEffect(() => {
@@ -171,6 +192,7 @@ export default function Settings() {
 
   useEffect(() => {
     loadSettings()
+    loadNotificationSettings()
   }, [])
 
   useEffect(() => {
@@ -300,10 +322,95 @@ export default function Settings() {
     }
   }
 
+  async function loadNotificationSettings() {
+    setNotifError('')
+    try {
+      const res = await getAdminNotificationSettings()
+      const data = res?.data || res || {}
+      setNotifSettings({
+        adminEmail: data.adminEmail ?? data.AdminEmail ?? '',
+        lowStockInApp: Boolean(data.lowStockInApp ?? data.LowStockInApp ?? true),
+        lowStockEmail: Boolean(data.lowStockEmail ?? data.LowStockEmail ?? true),
+        outOfStockInApp: Boolean(data.outOfStockInApp ?? data.OutOfStockInApp ?? true),
+        outOfStockEmail: Boolean(data.outOfStockEmail ?? data.OutOfStockEmail ?? true),
+        nearExpiryInApp: Boolean(data.nearExpiryInApp ?? data.NearExpiryInApp ?? true),
+        nearExpiryEmail: Boolean(data.nearExpiryEmail ?? data.NearExpiryEmail ?? true),
+        expiredStockInApp: Boolean(data.expiredStockInApp ?? data.ExpiredStockInApp ?? true),
+        expiredStockEmail: Boolean(data.expiredStockEmail ?? data.ExpiredStockEmail ?? true),
+        purchaseOrderInApp: Boolean(data.purchaseOrderInApp ?? data.PurchaseOrderInApp ?? true),
+        purchaseOrderEmail: Boolean(data.purchaseOrderEmail ?? data.PurchaseOrderEmail ?? true),
+        stockTransferInApp: Boolean(data.stockTransferInApp ?? data.StockTransferInApp ?? true),
+        stockTransferEmail: Boolean(data.stockTransferEmail ?? data.StockTransferEmail ?? true),
+        expiryWarningDays: Number(data.expiryWarningDays ?? data.ExpiryWarningDays ?? 30) || 30,
+      })
+      setNotifLoaded(true)
+    } catch (error) {
+      setNotifLoaded(false)
+      setNotifError(error?.message || 'Unable to load notification preferences from the backend.')
+    }
+  }
+
+  function handleNotifChange(field, value) {
+    setNotifSettings((prev) => ({ ...prev, [field]: value }))
+    if (field === 'expiryWarningDays') {
+      handleChange('expiryAlertDays', String(value))
+    }
+  }
+
+  async function handleSendTestEmail() {
+    setTestingEmail(true)
+    setSettingsFeedback({ type: '', message: '' })
+    try {
+      const res = await sendAdminTestNotificationEmail()
+      const msg = res?.message || 'Test email queued successfully.'
+      setSettingsFeedback({ type: 'success', message: msg })
+      showToast(msg)
+    } catch (error) {
+      const msg = error?.message || 'Failed to send test email.'
+      setSettingsFeedback({ type: 'error', message: msg })
+      showToast(msg, 'error')
+    } finally {
+      setTestingEmail(false)
+    }
+  }
+
   async function handleSave(event) {
     event.preventDefault()
     if (activeTab === 5) {
       await savePaymentConfiguration()
+      return
+    }
+    if (activeTab === 4) {
+      setSaving(true)
+      setSettingsFeedback({ type: '', message: '' })
+      try {
+        const res = await updateAdminNotificationSettings({
+          lowStockInApp: Boolean(notifSettings.lowStockInApp),
+          lowStockEmail: Boolean(notifSettings.lowStockEmail),
+          outOfStockInApp: Boolean(notifSettings.outOfStockInApp),
+          outOfStockEmail: Boolean(notifSettings.outOfStockEmail),
+          nearExpiryInApp: Boolean(notifSettings.nearExpiryInApp),
+          nearExpiryEmail: Boolean(notifSettings.nearExpiryEmail),
+          expiredStockInApp: Boolean(notifSettings.expiredStockInApp),
+          expiredStockEmail: Boolean(notifSettings.expiredStockEmail),
+          purchaseOrderInApp: Boolean(notifSettings.purchaseOrderInApp),
+          purchaseOrderEmail: Boolean(notifSettings.purchaseOrderEmail),
+          stockTransferInApp: Boolean(notifSettings.stockTransferInApp),
+          stockTransferEmail: Boolean(notifSettings.stockTransferEmail),
+          expiryWarningDays: Number(notifSettings.expiryWarningDays) || 30,
+        })
+        setNotifLoaded(true)
+        setNotifError('')
+        const msg = res?.message || 'Notification settings saved to the backend successfully.'
+        setSettingsFeedback({ type: 'success', message: msg })
+        showToast(msg)
+      } catch (error) {
+        const errorMessage = error?.message || 'Unable to save notification settings to the backend server.'
+        setSettingsFeedback({ type: 'error', message: errorMessage })
+        showToast(errorMessage, 'error')
+      } finally {
+        setSaving(false)
+      }
       return
     }
     setSaving(true)
@@ -998,8 +1105,20 @@ export default function Settings() {
                       {adminRecipientEmail || 'No authenticated email available on this admin profile'}
                     </strong>
                     <small className="admin-notif-meta-hint">
-                      Resolved from your authenticated Admin profile. Email delivery toggles below require backend email preference &amp; outbox support before activation.
+                      Resolved from your authenticated Admin profile. Email alerts are delivered via the backend notification outbox.
                     </small>
+                    {adminRecipientEmail ? (
+                      <div style={{ marginTop: '10px' }}>
+                        <button
+                          type="button"
+                          className="admin-payment-secondary"
+                          onClick={handleSendTestEmail}
+                          disabled={testingEmail}
+                        >
+                          {testingEmail ? 'Sending Test Email...' : 'Send Test Email'}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="admin-notif-threshold-box">
@@ -1007,8 +1126,8 @@ export default function Settings() {
                       <label htmlFor="notif-expiry-horizon">Expiry Warning Period (Days) <span className="req-star">*</span></label>
                       <select
                         id="notif-expiry-horizon"
-                        value={['7', '15', '30', '60', '90'].includes(String(settings.expiryAlertDays)) ? String(settings.expiryAlertDays) : '30'}
-                        onChange={(e) => handleChange('expiryAlertDays', e.target.value)}
+                        value={['7', '15', '30', '60', '90'].includes(String(notifSettings.expiryWarningDays)) ? String(notifSettings.expiryWarningDays) : '30'}
+                        onChange={(e) => handleNotifChange('expiryWarningDays', Number(e.target.value))}
                       >
                         <option value="7">7 Days</option>
                         <option value="15">15 Days</option>
@@ -1017,20 +1136,20 @@ export default function Settings() {
                         <option value="90">90 Days</option>
                       </select>
                       <small className="admin-notif-meta-hint">
-                        Synced with Inventory Settings · Low stock threshold: {settings.lowStockThreshold || '10'} units
+                        Persisted in Admin Notification Settings · Low stock threshold: {settings.lowStockThreshold || '10'} units
                       </small>
                     </div>
                   </div>
                 </div>
 
-                {!backendSettingsLoaded && settingsFeedback.type === 'error' ? (
+                {!notifLoaded && notifError ? (
                   <div className="admin-notif-banner is-error" role="alert">
-                    <span>{settingsFeedback.message}</span>
-                    <button type="button" className="admin-payment-secondary" onClick={loadSettings}>Retry Load</button>
+                    <span>{notifError}</span>
+                    <button type="button" className="admin-payment-secondary" onClick={loadNotificationSettings}>Retry Load</button>
                   </div>
                 ) : null}
 
-                {backendSettingsLoaded && settingsFeedback.message ? (
+                {settingsFeedback.message ? (
                   <div className={`admin-notif-banner ${settingsFeedback.type === 'error' ? 'is-error' : 'is-success'}`} role="status">
                     <span>{settingsFeedback.message}</span>
                   </div>
@@ -1048,59 +1167,55 @@ export default function Settings() {
                       id: 'low-stock',
                       title: 'Low Stock Notifications',
                       description: `Alert when available stock drops to or below the configured reorder / low-stock threshold (${settings.lowStockThreshold || '10'} units).`,
-                      inAppSupported: true,
-                      inAppChecked: Boolean(settings.notifyLowStock),
-                      onInAppChange: (checked) => handleChange('notifyLowStock', checked),
-                      inAppNote: 'Persisted in backend (LowStockNotificationsEnabled)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      inAppChecked: Boolean(notifSettings.lowStockInApp),
+                      onInAppChange: (checked) => handleNotifChange('lowStockInApp', checked),
+                      emailChecked: Boolean(notifSettings.lowStockEmail),
+                      onEmailChange: (checked) => handleNotifChange('lowStockEmail', checked),
                     },
                     {
                       id: 'out-of-stock',
                       title: 'Out of Stock Notifications',
                       description: 'Critical alert when available stock reaches zero.',
-                      inAppSupported: false,
-                      inAppChecked: false,
-                      inAppNote: 'Backend setting field pending (out-of-stock alerts still display via live inventory endpoint)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      inAppChecked: Boolean(notifSettings.outOfStockInApp),
+                      onInAppChange: (checked) => handleNotifChange('outOfStockInApp', checked),
+                      emailChecked: Boolean(notifSettings.outOfStockEmail),
+                      onEmailChange: (checked) => handleNotifChange('outOfStockEmail', checked),
                     },
                     {
                       id: 'near-expiry',
                       title: 'Near Expiry Alerts',
-                      description: `Alert when active batches fall within the ${settings.expiryAlertDays || '30'}-day expiry warning period.`,
-                      inAppSupported: true,
-                      inAppChecked: Boolean(settings.notifyExpiry),
-                      onInAppChange: (checked) => handleChange('notifyExpiry', checked),
-                      inAppNote: 'Persisted in backend (ExpiryWarningAlertsEnabled)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      description: `Alert when active batches fall within the ${notifSettings.expiryWarningDays || 30}-day expiry warning period.`,
+                      inAppChecked: Boolean(notifSettings.nearExpiryInApp),
+                      onInAppChange: (checked) => handleNotifChange('nearExpiryInApp', checked),
+                      emailChecked: Boolean(notifSettings.nearExpiryEmail),
+                      onEmailChange: (checked) => handleNotifChange('nearExpiryEmail', checked),
                     },
                     {
                       id: 'expired-medicine',
                       title: 'Expired Medicine Alerts',
                       description: 'Critical alert for medicine batches past their expiration date.',
-                      inAppSupported: false,
-                      inAppChecked: false,
-                      inAppNote: 'Backend setting field pending (expired batches still display via live inventory endpoint)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      inAppChecked: Boolean(notifSettings.expiredStockInApp),
+                      onInAppChange: (checked) => handleNotifChange('expiredStockInApp', checked),
+                      emailChecked: Boolean(notifSettings.expiredStockEmail),
+                      onEmailChange: (checked) => handleNotifChange('expiredStockEmail', checked),
                     },
                     {
                       id: 'purchase-order',
                       title: 'Purchase Order Warnings',
                       description: 'Warnings for overdue, pending, or updated supplier purchase orders.',
-                      inAppSupported: true,
-                      inAppChecked: Boolean(settings.notifyOrders),
-                      onInAppChange: (checked) => handleChange('notifyOrders', checked),
-                      inAppNote: 'Persisted via shared backend setting (OrderTransferWarningsEnabled)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      inAppChecked: Boolean(notifSettings.purchaseOrderInApp),
+                      onInAppChange: (checked) => handleNotifChange('purchaseOrderInApp', checked),
+                      emailChecked: Boolean(notifSettings.purchaseOrderEmail),
+                      onEmailChange: (checked) => handleNotifChange('purchaseOrderEmail', checked),
                     },
                     {
                       id: 'stock-transfer',
                       title: 'Stock Transfer Warnings',
                       description: 'Warnings for delayed, cancelled, dispatched, or received branch stock transfers.',
-                      inAppSupported: true,
-                      inAppChecked: Boolean(settings.notifyOrders),
-                      onInAppChange: (checked) => handleChange('notifyOrders', checked),
-                      inAppNote: 'Persisted via shared backend setting (OrderTransferWarningsEnabled)',
-                      emailNote: 'Backend email preference & outbox API pending',
+                      inAppChecked: Boolean(notifSettings.stockTransferInApp),
+                      onInAppChange: (checked) => handleNotifChange('stockTransferInApp', checked),
+                      emailChecked: Boolean(notifSettings.stockTransferEmail),
+                      onEmailChange: (checked) => handleNotifChange('stockTransferEmail', checked),
                     },
                   ].map((row) => (
                     <div className="admin-notif-matrix-row" key={row.id}>
@@ -1115,12 +1230,11 @@ export default function Settings() {
                             id={`toggle-${row.id}-inapp`}
                             type="checkbox"
                             checked={row.inAppChecked}
-                            disabled={!row.inAppSupported}
-                            onChange={(e) => row.onInAppChange?.(e.target.checked)}
+                            onChange={(e) => row.onInAppChange(e.target.checked)}
                           />
                           <span className="settings-slider"></span>
                         </label>
-                        <small className={row.inAppSupported ? 'is-supported' : 'is-pending'}>{row.inAppNote}</small>
+                        <small className="is-supported">{row.inAppChecked ? 'Enabled' : 'Disabled'}</small>
                       </div>
 
                       <div className="admin-notif-channel-cell">
@@ -1128,13 +1242,12 @@ export default function Settings() {
                           <input
                             id={`toggle-${row.id}-email`}
                             type="checkbox"
-                            checked={false}
-                            disabled
-                            readOnly
+                            checked={row.emailChecked}
+                            onChange={(e) => row.onEmailChange(e.target.checked)}
                           />
                           <span className="settings-slider"></span>
                         </label>
-                        <small className="is-pending">{row.emailNote}</small>
+                        <small className="is-supported">{row.emailChecked ? 'Enabled' : 'Disabled'}</small>
                       </div>
                     </div>
                   ))}

@@ -4028,6 +4028,31 @@ export function updatePharmacyCmsIntegration(payload, options = {}) {
   })
 }
 
+export function getAdminNotificationSettings(options = {}) {
+  return request('admin/notification-settings', {
+    cache: 'no-store',
+    authRole: 'admin',
+    ...options,
+  })
+}
+
+export function updateAdminNotificationSettings(payload, options = {}) {
+  return request('admin/notification-settings', {
+    authRole: 'admin',
+    ...options,
+    method: 'PUT',
+    body: JSON.stringify(apiPayload(payload)),
+  })
+}
+
+export function sendAdminTestNotificationEmail(options = {}) {
+  return request('admin/notification-settings/test-email', {
+    authRole: 'admin',
+    ...options,
+    method: 'POST',
+  })
+}
+
 export function createManualPharmacyPrescription(payload) {
   return request('pharmacy/prescriptions/manual', {
     method: 'POST',
