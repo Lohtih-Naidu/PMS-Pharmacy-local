@@ -461,11 +461,32 @@ function broadcastLogoChange(meta) {
   }
 }
 
+async function computeBlobSignature(blob) {
+  if (!blob) return ''
+  try {
+    if (typeof blob.arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let hash = 2166136261
+      for (let i = 0; i < bytes.length; i += 1) {
+        hash ^= bytes[i]
+        hash = Math.imul(hash, 16777619)
+      }
+      return `${bytes.length}:${(hash >>> 0).toString(16)}`
+    }
+  } catch { /* ignore arrayBuffer read failure */ }
+  return `${Number(blob.size || 0)}:${String(blob.type || '')}`
+}
+
+let inFlightRemoteFetch = null
+let lastRemoteCheckedAt = 0
+let inFlightRemoteCheck = null
+
 export async function saveAppLogo(preparedLogo) {
   if (!preparedLogo?.blob) {
     throw new Error('No valid logo image selected.')
   }
   const updatedAt = new Date().toISOString()
+  const signature = await computeBlobSignature(preparedLogo.blob)
   const record = {
     key: LOGO_RECORD_KEY,
     blob: preparedLogo.blob,
@@ -475,6 +496,9 @@ export async function saveAppLogo(preparedLogo) {
     width: preparedLogo.width || 0,
     height: preparedLogo.height || 0,
     updatedAt,
+    signature,
+    source: 'local',
+    syncedWithBackend: false,
   }
   await runLogoTransaction('readwrite', (store) => store.put(record))
   const meta = {
@@ -485,6 +509,7 @@ export async function saveAppLogo(preparedLogo) {
     width: record.width,
     height: record.height,
     updatedAt,
+    version: signature || updatedAt,
   }
   writeStoredLogoMeta(meta)
   broadcastLogoChange(meta)
@@ -492,12 +517,154 @@ export async function saveAppLogo(preparedLogo) {
   try {
     if (authTokenFor('pharmacy-super-admin/settings/logo', 'superAdmin')) {
       await uploadSuperAdminLogo(preparedLogo.blob, preparedLogo.fileName || 'logo.png')
+      record.syncedWithBackend = true
+      try {
+        await runLogoTransaction('readwrite', (store) => store.put(record))
+      } catch { /* ignore secondary IndexedDB sync update */ }
     }
   } catch {
     // Keep local persistence if backend is unreachable or offline.
   }
 
   return record
+}
+
+async function fetchRemoteAppLogoRecord() {
+  if (typeof fetch !== 'function') return { status: 'unavailable', record: null }
+  if (inFlightRemoteFetch) return inFlightRemoteFetch
+
+  inFlightRemoteFetch = (async () => {
+    try {
+      const response = await fetch(`${apiUrl('public/branding/logo')}?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { 'ngrok-skip-browser-warning': 'true' },
+      })
+
+      lastRemoteCheckedAt = Date.now()
+
+      if (response.status === 404 || response.status === 204) {
+        return { status: 'removed', record: null }
+      }
+
+      if (!response.ok) {
+        return { status: 'unavailable', record: null }
+      }
+
+      const responseType = String(response.headers?.get?.('content-type') || '')
+        .toLowerCase()
+        .split(';')[0]
+        .trim()
+      const blob = await response.blob()
+      const blobType = String(blob?.type || '').toLowerCase().split(';')[0].trim()
+      const mimeType = blobType || responseType
+
+      if (
+        !blob ||
+        blob.size <= 0 ||
+        (responseType && !responseType.startsWith('image/')) ||
+        !mimeType.startsWith('image/')
+      ) {
+        return { status: 'unavailable', record: null }
+      }
+
+      let safeBlob = blob
+      if (mimeType === 'image/svg+xml' && typeof blob.text === 'function') {
+        try {
+          const sanitized = sanitizeSvgMarkup(await blob.text())
+          safeBlob = new Blob([sanitized], { type: 'image/svg+xml' })
+        } catch {
+          return { status: 'unavailable', record: null }
+        }
+      }
+
+      const signature = await computeBlobSignature(safeBlob)
+      const updatedAt = new Date().toISOString()
+      return {
+        status: 'ok',
+        record: {
+          key: LOGO_RECORD_KEY,
+          blob: safeBlob,
+          fileName: 'custom-logo',
+          mimeType,
+          size: safeBlob.size,
+          width: 0,
+          height: 0,
+          updatedAt,
+          signature,
+          source: 'remote',
+          syncedWithBackend: true,
+        },
+      }
+    } catch {
+      return { status: 'unavailable', record: null }
+    } finally {
+      inFlightRemoteFetch = null
+    }
+  })()
+
+  return inFlightRemoteFetch
+}
+
+export async function revalidateAppLogo({ force = false } = {}) {
+  if (!force && Date.now() - lastRemoteCheckedAt < 1500) {
+    return { status: 'skipped', record: null }
+  }
+  if (inFlightRemoteCheck) return inFlightRemoteCheck
+
+  inFlightRemoteCheck = (async () => {
+    let localRecord = null
+    try {
+      localRecord = await runLogoTransaction('readonly', (store) => store.get(LOGO_RECORD_KEY))
+    } catch { /* ignore IndexedDB read error */ }
+
+    const remote = await fetchRemoteAppLogoRecord()
+
+    if (remote.status === 'removed') {
+      if (localRecord && (localRecord.source === 'remote' || localRecord.syncedWithBackend)) {
+        try {
+          await runLogoTransaction('readwrite', (store) => store.delete(LOGO_RECORD_KEY))
+        } catch { /* ignore IndexedDB delete error */ }
+        writeStoredLogoMeta(null)
+        broadcastLogoChange(null)
+        return { status: 'removed', record: null }
+      }
+      return { status: 'unchanged', record: localRecord || null }
+    }
+
+    if (remote.status !== 'ok' || !remote.record) {
+      return { status: 'unavailable', record: localRecord || null }
+    }
+
+    const next = remote.record
+    const localSig = localRecord?.signature || (localRecord?.blob ? await computeBlobSignature(localRecord.blob) : '')
+    if (localRecord?.blob && localSig && localSig === next.signature && localRecord.mimeType === next.mimeType) {
+      return { status: 'unchanged', record: localRecord }
+    }
+
+    try {
+      await runLogoTransaction('readwrite', (store) => store.put(next))
+    } catch { /* ignore IndexedDB cache write errors */ }
+
+    const meta = {
+      hasCustomLogo: true,
+      fileName: next.fileName,
+      mimeType: next.mimeType,
+      size: next.size,
+      width: 0,
+      height: 0,
+      updatedAt: next.updatedAt,
+      version: next.signature || next.updatedAt,
+    }
+    writeStoredLogoMeta(meta)
+    broadcastLogoChange(meta)
+    return { status: 'updated', record: next }
+  })()
+
+  try {
+    return await inFlightRemoteCheck
+  } finally {
+    inFlightRemoteCheck = null
+  }
 }
 
 export async function loadAppLogo() {
@@ -510,54 +677,23 @@ export async function loadAppLogo() {
     // Fall through to remote fetch.
   }
 
-  if (typeof fetch === 'function') {
+  const remote = await fetchRemoteAppLogoRecord()
+  if (remote.status === 'ok' && remote.record) {
+    const remoteRecord = remote.record
     try {
-      const response = await fetch(apiUrl('public/branding/logo'), {
-        headers: { 'ngrok-skip-browser-warning': 'true' },
-      })
-      if (response.ok) {
-        const responseType = String(response.headers?.get?.('content-type') || '')
-          .toLowerCase()
-          .split(';')[0]
-          .trim()
-        const blob = await response.blob()
-        const blobType = String(blob?.type || '').toLowerCase().split(';')[0].trim()
-        const mimeType = blobType || responseType
-        if (
-          blob &&
-          blob.size > 0 &&
-          (!responseType || responseType.startsWith('image/')) &&
-          mimeType.startsWith('image/')
-        ) {
-          const updatedAt = new Date().toISOString()
-          const remoteRecord = {
-            key: LOGO_RECORD_KEY,
-            blob,
-            fileName: 'custom-logo',
-            mimeType,
-            size: blob.size,
-            width: 0,
-            height: 0,
-            updatedAt,
-          }
-          try {
-            await runLogoTransaction('readwrite', (store) => store.put(remoteRecord))
-          } catch { /* ignore IndexedDB cache write errors */ }
-          writeStoredLogoMeta({
-            hasCustomLogo: true,
-            fileName: remoteRecord.fileName,
-            mimeType: remoteRecord.mimeType,
-            size: remoteRecord.size,
-            width: 0,
-            height: 0,
-            updatedAt,
-          })
-          return remoteRecord
-        }
-      }
-    } catch {
-      // Ignore network errors when backend has no custom logo or is offline.
-    }
+      await runLogoTransaction('readwrite', (store) => store.put(remoteRecord))
+    } catch { /* ignore IndexedDB cache write errors */ }
+    writeStoredLogoMeta({
+      hasCustomLogo: true,
+      fileName: remoteRecord.fileName,
+      mimeType: remoteRecord.mimeType,
+      size: remoteRecord.size,
+      width: 0,
+      height: 0,
+      updatedAt: remoteRecord.updatedAt,
+      version: remoteRecord.signature || remoteRecord.updatedAt,
+    })
+    return remoteRecord
   }
 
   if (readStoredLogoMeta()) writeStoredLogoMeta(null)

@@ -9,6 +9,8 @@ import {
 import { useToast } from '../../components/ToastProvider'
 import { DefaultPmsLogoIcon } from '../../components/PmsBrandLogo'
 import {
+  LOGO_META_STORAGE_KEY,
+  LOGO_UPDATED_EVENT,
   analyzeImageContentBounds,
   computeLogoLayout,
   loadAppLogo,
@@ -126,10 +128,21 @@ function SystemSettings() {
   useEffect(() => {
     let active = true
     const logoUrls = logoUrlsRef.current
-    async function initLogo() {
+    async function syncSavedLogo() {
       const stored = await loadAppLogo()
-      if (!active || !stored?.blob) return
+      if (!active) return
+      if (!stored?.blob) {
+        if (logoUrls.saved) {
+          URL.revokeObjectURL(logoUrls.saved)
+          logoUrls.saved = ''
+        }
+        setSavedLogo(null)
+        return
+      }
       const url = URL.createObjectURL(stored.blob)
+      if (logoUrls.saved) {
+        URL.revokeObjectURL(logoUrls.saved)
+      }
       logoUrls.saved = url
       setSavedLogo({
         fileName: stored.fileName || 'custom-logo',
@@ -140,9 +153,17 @@ function SystemSettings() {
         url,
       })
     }
-    initLogo()
+    syncSavedLogo()
+    function handleStorage(event) {
+      if (event?.key && event.key !== LOGO_META_STORAGE_KEY) return
+      syncSavedLogo()
+    }
+    window.addEventListener(LOGO_UPDATED_EVENT, syncSavedLogo)
+    window.addEventListener('storage', handleStorage)
     return () => {
       active = false
+      window.removeEventListener(LOGO_UPDATED_EVENT, syncSavedLogo)
+      window.removeEventListener('storage', handleStorage)
       if (logoUrls.saved) {
         URL.revokeObjectURL(logoUrls.saved)
         logoUrls.saved = ''
@@ -473,7 +494,7 @@ function SystemSettings() {
         <SettingsIcon name="logo" />
         <span>
           <strong id="settings-app-logo-title">Application Logo</strong>
-          <small>Customize the brand logo displayed across the navigation sidebar.</small>
+          <small>Customize the global brand logo displayed across public pages, login, and all dashboards.</small>
         </span>
       </div>
       <div className="settings-logo-card">

@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import './PmsLanding.css'
 import ThemeToggle from '../components/ThemeToggle'
+import PublicBrandLogo from '../components/PublicBrandLogo'
 import { fetchSubscriptionPlans, getSubscriptionPlans, fetchSubscriptionPlansFromServer, calculateSavingsPercent } from '../services/subscriptionPlansService'
 
 const modules = [
@@ -32,9 +33,7 @@ const testimonials = [
 ]
 
 function Logo({ light = false }) {
-  return <Link className={`pms-logo${light ? ' pms-logo--light' : ''}`} to="/">
-    <span className="pms-logo-mark">+</span><span><strong>PMS</strong><small>Pharmacy Management System</small></span>
-  </Link>
+  return <PublicBrandLogo light={light} maxWidth={112} maxHeight={34} />
 }
 
 function DashboardMockup({ compact = false }) {

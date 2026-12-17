@@ -8,6 +8,7 @@ import {
 } from '../config/api'
 import { useToast } from '../components/ToastProvider'
 import ThemeToggle from '../components/ThemeToggle'
+import PublicBrandLogo from '../components/PublicBrandLogo'
 import './PlanInquiry.css'
 
 const CHECKOUT_CONTEXT_KEY = 'pms_public_subscription_checkout'
@@ -39,15 +40,7 @@ function responseData(response) {
 }
 
 function Logo() {
-  return (
-    <Link className="pms-logo" to="/">
-      <span className="pms-logo-mark">+</span>
-      <span>
-        <strong>PMS</strong>
-        <small>Pharmacy Management System</small>
-      </span>
-    </Link>
-  )
+  return <PublicBrandLogo maxWidth={112} maxHeight={36} />
 }
 
 export default function PlanInquiry() {

@@ -1,5 +1,7 @@
 import './AuthLayout.css'
 import ThemeToggle from './ThemeToggle'
+import PmsBrandLogo from './PmsBrandLogo'
+import { useBranding } from './useBranding'
 
 function MedicalCross({ className = '' }) {
   return (
@@ -12,6 +14,8 @@ function MedicalCross({ className = '' }) {
 
 function AuthLayout({ title, subtitle, children, footer, hideThemePicker = false }) {
   const isLogin = title === 'PMS Login'
+  const branding = useBranding()
+  const appName = branding?.appName || 'PMS'
 
   return (
     <div className={`auth-container${isLogin ? ' auth-container--login' : ''}`}>
@@ -21,9 +25,14 @@ function AuthLayout({ title, subtitle, children, footer, hideThemePicker = false
       {isLogin ? (
         <section className="auth-intro" aria-label="Pharmacy Management System introduction">
           <div className="auth-brand">
-            <div className="auth-brand-mark"><MedicalCross /></div>
+            <PmsBrandLogo
+              className="auth-brand-mark"
+              alt={`${appName} logo`}
+              maxWidth={124}
+              maxHeight={48}
+            />
             <div>
-              <strong>PMS</strong>
+              <strong>{appName}</strong>
               <span>Pharmacy Management System</span>
             </div>
           </div>
@@ -47,9 +56,12 @@ function AuthLayout({ title, subtitle, children, footer, hideThemePicker = false
 
       <div className="auth-card auth-card--login-compact">
         <div className="auth-theme-control" hidden={hideThemePicker}><ThemeToggle /></div>
-        <div className="auth-logo">
-          <MedicalCross />
-        </div>
+        <PmsBrandLogo
+          className="auth-logo"
+          alt={`${appName} logo`}
+          maxWidth={112}
+          maxHeight={48}
+        />
         <h2>{title}</h2>
         <p className="subtitle">{subtitle}</p>
 

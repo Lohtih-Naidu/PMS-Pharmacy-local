@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { useBranding } from './useBranding'
 import {
   LOGO_META_STORAGE_KEY,
   LOGO_UPDATED_EVENT,
@@ -27,8 +28,15 @@ export function DefaultPmsLogoIcon() {
   )
 }
 
-function PmsBrandLogo({ className = 'super-admin-brand-mark', alt = 'Application logo' }) {
-  const wrapperRef = useRef(null)
+function StandalonePmsBrandLogo({
+  className,
+  alt,
+  maxWidth,
+  maxHeight,
+  isCompact,
+  wrapperRef,
+  fallback,
+}) {
   const [logoState, setLogoState] = useState({
     url: '',
     fileName: '',
@@ -37,9 +45,113 @@ function PmsBrandLogo({ className = 'super-admin-brand-mark', alt = 'Application
     failed: false,
   })
   const [metricsState, setMetricsState] = useState({ url: '', data: null })
-  const [isCompact, setIsCompact] = useState(false)
 
   useEffect(() => {
+    let active = true
+    let activeObjectUrl = ''
+
+    async function refreshLogo() {
+      const meta = readStoredLogoMeta()
+      const record = await loadAppLogo()
+      if (!active) return
+
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl)
+        activeObjectUrl = ''
+      }
+
+      if (record?.blob && meta?.hasCustomLogo !== false) {
+        activeObjectUrl = URL.createObjectURL(record.blob)
+        setLogoState({
+          url: activeObjectUrl,
+          fileName: record.fileName || meta?.fileName || alt,
+          width: Number(record.width || meta?.width || 0),
+          height: Number(record.height || meta?.height || 0),
+          failed: false,
+        })
+      } else {
+        setLogoState({ url: '', fileName: '', width: 0, height: 0, failed: false })
+      }
+    }
+
+    refreshLogo()
+
+    const handleLogoChanged = () => refreshLogo()
+    const handleStorage = (event) => {
+      if (event?.key && event.key !== LOGO_META_STORAGE_KEY) return
+      refreshLogo()
+    }
+
+    window.addEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+    window.addEventListener('storage', handleStorage)
+
+    return () => {
+      active = false
+      window.removeEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+      window.removeEventListener('storage', handleStorage)
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl)
+      }
+    }
+  }, [alt])
+
+  const showCustom = Boolean(logoState.url) && !logoState.failed
+  const activeMetrics =
+    metricsState.url === logoState.url && metricsState.data
+      ? metricsState.data
+      : { naturalWidth: logoState.width, naturalHeight: logoState.height }
+  const resolvedMaxWidth = maxWidth ?? (isCompact ? 50 : 110)
+  const resolvedMaxHeight = maxHeight ?? (isCompact ? 40 : 44)
+  const layout = showCustom
+    ? computeLogoLayout(activeMetrics, { maxWidth: resolvedMaxWidth, maxHeight: resolvedMaxHeight })
+    : null
+
+  return (
+    <span
+      ref={wrapperRef}
+      className={`${className}${showCustom ? ' has-custom-logo' : ''}`}
+      style={layout ? layout.containerStyle : undefined}
+    >
+      {showCustom ? (
+        <img
+          src={logoState.url}
+          alt={logoState.fileName || alt}
+          className="pms-brand-logo-img"
+          style={layout.imgStyle}
+          onLoad={(event) => {
+            const bounds = analyzeImageContentBounds(event.currentTarget, {
+              fallbackWidth: logoState.width,
+              fallbackHeight: logoState.height,
+            })
+            setMetricsState({ url: logoState.url, data: bounds })
+          }}
+          onError={() => setLogoState((prev) => ({ ...prev, failed: true }))}
+        />
+      ) : (
+        fallback || <DefaultPmsLogoIcon />
+      )}
+    </span>
+  )
+}
+
+function PmsBrandLogo({
+  className = 'super-admin-brand-mark',
+  alt = 'Application logo',
+  maxWidth,
+  maxHeight,
+  compactMaxWidth = 50,
+  compactMaxHeight = 40,
+  expandedMaxWidth = 110,
+  expandedMaxHeight = 44,
+  fallback = null,
+}) {
+  const wrapperRef = useRef(null)
+  const branding = useBranding()
+  const [isCompact, setIsCompact] = useState(false)
+  const hasExplicitBounds = Number.isFinite(maxWidth) && Number.isFinite(maxHeight)
+
+  useEffect(() => {
+    if (hasExplicitBounds) return undefined
     const el = wrapperRef.current
     if (!el || typeof window === 'undefined') return undefined
 
@@ -75,72 +187,35 @@ function PmsBrandLogo({ className = 'super-admin-brand-mark', alt = 'Application
       mutationObserver?.disconnect()
       window.removeEventListener('resize', syncCompactState)
     }
-  }, [])
+  }, [hasExplicitBounds])
 
-  useEffect(() => {
-    let active = true
-    let activeObjectUrl = ''
+  if (!branding) {
+    return (
+      <StandalonePmsBrandLogo
+        className={className}
+        alt={alt}
+        maxWidth={maxWidth}
+        maxHeight={maxHeight}
+        isCompact={isCompact}
+        wrapperRef={wrapperRef}
+        fallback={fallback}
+      />
+    )
+  }
 
-    async function refreshLogo() {
-      const meta = readStoredLogoMeta()
-      // Always verify IndexedDB record on initial mount even if meta wasn't written yet,
-      // or fast-exit when an explicit removal cleared both.
-      const record = await loadAppLogo()
-      if (!active) return
+  const showCustom = branding.hasCustomLogo
+  const resolvedMaxWidth = Number.isFinite(maxWidth)
+    ? maxWidth
+    : (isCompact ? compactMaxWidth : expandedMaxWidth)
+  const resolvedMaxHeight = Number.isFinite(maxHeight)
+    ? maxHeight
+    : (isCompact ? compactMaxHeight : expandedMaxHeight)
 
-      if (activeObjectUrl) {
-        URL.revokeObjectURL(activeObjectUrl)
-        activeObjectUrl = ''
-      }
-
-      if (record?.blob && (meta?.hasCustomLogo !== false)) {
-        activeObjectUrl = URL.createObjectURL(record.blob)
-        setLogoState({
-          url: activeObjectUrl,
-          fileName: record.fileName || meta?.fileName || alt,
-          width: Number(record.width || meta?.width || 0),
-          height: Number(record.height || meta?.height || 0),
-          failed: false,
-        })
-      } else {
-        setLogoState({ url: '', fileName: '', width: 0, height: 0, failed: false })
-      }
-    }
-
-    refreshLogo()
-
-    function handleLogoChanged() {
-      refreshLogo()
-    }
-
-    function handleStorage(event) {
-      if (event?.key && event.key !== LOGO_META_STORAGE_KEY) return
-      refreshLogo()
-    }
-
-    window.addEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
-    window.addEventListener('storage', handleStorage)
-
-    return () => {
-      active = false
-      window.removeEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
-      window.removeEventListener('storage', handleStorage)
-      if (activeObjectUrl) {
-        URL.revokeObjectURL(activeObjectUrl)
-      }
-    }
-  }, [alt])
-
-  const showCustom = Boolean(logoState.url) && !logoState.failed
-  const activeMetrics =
-    metricsState.url === logoState.url && metricsState.data
-      ? metricsState.data
-      : { naturalWidth: logoState.width, naturalHeight: logoState.height }
   const layout = showCustom
-    ? computeLogoLayout(
-        activeMetrics,
-        isCompact ? { maxWidth: 50, maxHeight: 40 } : { maxWidth: 110, maxHeight: 44 }
-      )
+    ? computeLogoLayout(branding.activeMetrics, {
+        maxWidth: resolvedMaxWidth,
+        maxHeight: resolvedMaxHeight,
+      })
     : null
 
   return (
@@ -151,21 +226,15 @@ function PmsBrandLogo({ className = 'super-admin-brand-mark', alt = 'Application
     >
       {showCustom ? (
         <img
-          src={logoState.url}
-          alt={logoState.fileName || alt}
+          src={branding.logoUrl}
+          alt={branding.fileName || alt}
           className="pms-brand-logo-img"
           style={layout.imgStyle}
-          onLoad={(event) => {
-            const bounds = analyzeImageContentBounds(event.currentTarget, {
-              fallbackWidth: logoState.width,
-              fallbackHeight: logoState.height,
-            })
-            setMetricsState({ url: logoState.url, data: bounds })
-          }}
-          onError={() => setLogoState((prev) => ({ ...prev, failed: true }))}
+          onLoad={(event) => branding.recordLogoImageLoad(branding.logoUrl, event.currentTarget)}
+          onError={() => branding.markLogoFailed(branding.logoUrl)}
         />
       ) : (
-        <DefaultPmsLogoIcon />
+        fallback || <DefaultPmsLogoIcon />
       )}
     </span>
   )

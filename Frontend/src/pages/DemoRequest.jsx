@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { validateDemoWorkEmail } from './demoEmailValidation'
 import { Link } from 'react-router-dom'
 import ThemeToggle from '../components/ThemeToggle'
+import PublicBrandLogo from '../components/PublicBrandLogo'
 import { submitPublicDemoRequest } from '../config/api'
 import { useToast } from '../components/ToastProvider'
 import './DemoRequest.css'
@@ -13,7 +14,7 @@ function responseData(response) {
 }
 
 function DemoLogo() {
-  return <Link className="pms-logo" to="/"><span className="pms-logo-mark">+</span><span><strong>PMS</strong><small>Pharmacy Management System</small></span></Link>
+  return <PublicBrandLogo maxWidth={124} maxHeight={40} />
 }
 
 export default function DemoRequest() {

@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { acceptSubscriptionInvitation } from '../config/api'
 import { useToast } from '../components/ToastProvider'
 import ThemeToggle from '../components/ThemeToggle'
+import PublicBrandLogo from '../components/PublicBrandLogo'
 import './PlanInquiry.css'
 
 export default function AcceptInvitation() {
@@ -68,13 +69,7 @@ export default function AcceptInvitation() {
     <div className="plan-inquiry-page">
       <header className="plan-inquiry-header">
         <div className="plan-inquiry-header-inner">
-          <Link className="pms-logo" to="/">
-            <span className="pms-logo-mark">+</span>
-            <span>
-              <strong>PMS</strong>
-              <small>Pharmacy Management System</small>
-            </span>
-          </Link>
+          <PublicBrandLogo maxWidth={112} maxHeight={36} />
           <div className="plan-inquiry-header-actions">
             <ThemeToggle />
             <Link className="plan-inquiry-back" to="/login">
