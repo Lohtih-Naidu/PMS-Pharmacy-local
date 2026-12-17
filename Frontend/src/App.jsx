@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import ToastProvider from './components/ToastProvider'
+import { BrandingProvider } from './components/BrandingContext'
 import FormValidationGuard from './components/FormValidationGuard'
 import ErrorBoundary from './components/ErrorBoundary'
 import './components/themeManager'
@@ -190,8 +191,9 @@ function App() {
   return (
     <ErrorBoundary>
       <ToastProvider>
-        <FormValidationGuard />
-        <BrowserRouter>
+        <BrandingProvider>
+          <FormValidationGuard />
+          <BrowserRouter>
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
             <Route path="/" element={<PmsLanding />} />
@@ -283,7 +285,8 @@ function App() {
             <Route path="*" element={<Navigate to="/login" replace />} />
             </Routes>
           </Suspense>
-        </BrowserRouter>
+          </BrowserRouter>
+        </BrandingProvider>
       </ToastProvider>
     </ErrorBoundary>
   )

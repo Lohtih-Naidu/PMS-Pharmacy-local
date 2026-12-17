@@ -5,7 +5,15 @@
 .pharmacist-page.sidebar-collapsed .branch-admin-brand-mark.has-custom-logo,
 [data-pms-theme] .super-admin-sidebar .super-admin-brand-mark.has-custom-logo,
 [data-pms-theme] .branch-admin-sidebar .branch-admin-brand-mark.has-custom-logo,
-[data-pms-theme] .pharmacist-sidebar .branch-admin-brand-mark.has-custom-logo {
+[data-pms-theme] .pharmacist-sidebar .branch-admin-brand-mark.has-custom-logo,
+.pms-logo-mark.has-custom-logo,
+.pms-logo--light .pms-logo-mark.has-custom-logo,
+.demo-request-page .pms-logo-mark.has-custom-logo,
+.plan-inquiry-page .pms-logo-mark.has-custom-logo,
+.auth-brand-mark.has-custom-logo,
+.auth-logo.has-custom-logo,
+[data-pms-theme] .auth-brand-mark.has-custom-logo,
+[data-pms-theme] .auth-logo.has-custom-logo {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -24,6 +32,43 @@
   box-shadow: none !important;
 }
 
+.auth-logo.has-custom-logo,
+[data-pms-theme] .auth-logo.has-custom-logo {
+  display: flex;
+  margin: 0 auto 10px;
+}
+
+.plan-inquiry-page .pms-logo-mark:not(.has-custom-logo) {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  flex: none;
+}
+
+.pms-logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: max-content;
+  text-decoration: none;
+}
+
+.pms-logo strong,
+.pms-logo small {
+  display: block;
+}
+
+.pms-logo strong {
+  font-weight: 800;
+  line-height: 1.05;
+}
+
+.pms-logo small {
+  font-weight: 700;
+}
+
 .pms-brand-logo-img {
   width: 100%;
   height: 100%;
@@ -34,6 +79,16 @@
   filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.14));
 }
 
-[data-pms-theme='dark'] .pms-brand-logo-img {
+[data-pms-theme='dark'] .pms-brand-logo-img,
+.pms-logo--light .pms-brand-logo-img {
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
+@media (max-width: 560px) {
+  .pms-landing .pms-logo-mark.has-custom-logo,
+  .demo-request-page .pms-logo-mark.has-custom-logo,
+  .plan-inquiry-page .pms-logo-mark.has-custom-logo {
+    max-width: 88px;
+    max-height: 32px;
+  }
 }
