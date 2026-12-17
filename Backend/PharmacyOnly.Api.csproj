@@ -21,17 +21,9 @@
          ENTITY FRAMEWORK CORE
          ===================================================== -->
 
-		<PackageReference
-		  Include="Microsoft.EntityFrameworkCore"
-		  Version="8.0.26" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.26" />
 
-		<PackageReference
-		  Include="Microsoft.EntityFrameworkCore.SqlServer"
-		  Version="8.0.26" />
-
-		<PackageReference
-		  Include="Microsoft.EntityFrameworkCore.Design"
-		  Version="8.0.26">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.26">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>
 				runtime;
@@ -43,9 +35,7 @@
 			</IncludeAssets>
 		</PackageReference>
 
-		<PackageReference
-		  Include="Microsoft.EntityFrameworkCore.Tools"
-		  Version="8.0.26">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="8.0.26">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>
 				runtime;
@@ -62,49 +52,39 @@
          AUTHENTICATION
          ===================================================== -->
 
-		<PackageReference
-		  Include="Microsoft.AspNetCore.Authentication.JwtBearer"
-		  Version="8.0.0" />
+		<PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.0" />
 
-		<PackageReference
-		  Include="BCrypt.Net-Next"
-		  Version="4.0.3" />
+		<PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
 
 
 		<!-- =====================================================
          EXCEL
          ===================================================== -->
 
-		<PackageReference
-		  Include="ClosedXML"
-		  Version="0.105.1" />
+		<PackageReference Include="ClosedXML" Version="0.105.1" />
 
 
 		<!-- =====================================================
          EMAIL
          ===================================================== -->
 
-		<PackageReference
-		  Include="MailKit"
-		  Version="4.16.0" />
+		<PackageReference Include="MailKit" Version="4.16.0" />
+
+		<PackageReference Include="Pomelo.EntityFrameworkCore.MySql" Version="8.0.3" />
 
 
 		<!-- =====================================================
          PDF
          ===================================================== -->
 
-		<PackageReference
-		  Include="QuestPDF"
-		  Version="2026.7.3" />
+		<PackageReference Include="QuestPDF" Version="2026.7.3" />
 
 
 		<!-- =====================================================
          SWAGGER
          ===================================================== -->
 
-		<PackageReference
-		  Include="Swashbuckle.AspNetCore"
-		  Version="6.6.2" />
+		<PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
 
 	</ItemGroup>
 

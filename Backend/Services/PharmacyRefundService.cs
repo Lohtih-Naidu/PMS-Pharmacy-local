@@ -232,8 +232,9 @@ public sealed class PharmacyRefundService(AppDbContext db, PmsCashfreeSupport ca
 
     private Task<PharmacyBill?> LockBill(int id, int pharmacy, int branch, CancellationToken ct) =>
         db.PharmacyBills.FromSqlInterpolated($"""
-            SELECT * FROM [PharmacyBills] WITH (UPDLOCK)
-            WHERE [Id] = {id} AND [PharmacyId] = {pharmacy} AND [BranchId] = {branch}
+            SELECT * FROM `PharmacyBills`
+            WHERE `Id` = {id} AND `PharmacyId` = {pharmacy} AND `BranchId` = {branch}
+            FOR UPDATE
             """).SingleOrDefaultAsync(ct);
 
     private Task<BranchGatewaySettings?> Merchant(int id, int pharmacy, CancellationToken ct) =>

@@ -209,6 +209,8 @@ public sealed class AdminNotificationService(
 
             foreach (var b in batches)
             {
+                if (b.ExpiryDate.Year < 1900)
+                    continue;
                 var daysToExpiry = (b.ExpiryDate.Date - today).Days;
                 if (b.ExpiryDate.Date < today)
                 {
@@ -321,7 +323,7 @@ public sealed class AdminNotificationService(
             // 3. Overdue Purchase Orders
             var overduePos = await db.PurchaseOrders.AsNoTracking()
                 .Where(po => po.PharmacyId == br.PharmacyId && po.BranchId == br.BranchId &&
-                             po.ExpectedDate.HasValue && po.ExpectedDate.Value.Date < today &&
+                             po.ExpectedDate.HasValue && po.ExpectedDate.Value.Year >= 1900 && po.ExpectedDate.Value.Date < today &&
                              po.Status != "Received" && po.Status != "Cancelled")
                 .Select(po => new { po.Id, po.OrderNumber, po.ExpectedDate })
                 .ToListAsync(ct);

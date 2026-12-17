@@ -148,26 +148,35 @@ public class MedicineImportService : IMedicineImportService
             UploadedByUserId = userId
         };
 
-        // Allocate one sequence per pharmacy (not per branch). The SQL Server
-        // transaction application lock serializes concurrent uploads for this pharmacy.
+        // Allocate one sequence per pharmacy (not per branch). The MySQL
+        // advisory lock serializes concurrent uploads for this pharmacy.
         int publicImportId;
+        var importLockName = $"MedicineImport-Pharmacy-{pharmacyId}";
         await using (var identityTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
         {
-            await _db.Database.ExecuteSqlInterpolatedAsync(
-                $"DECLARE @result int; EXEC @result = sp_getapplock @Resource = {"MedicineImport-Pharmacy-" + pharmacyId}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = {15000}; IF @result < 0 THROW 51000, 'Unable to allocate pharmacy import ID', 1;");
-            publicImportId = (await _db.PharmacyMedicineImportIdentities
-                .Where(x => x.PharmacyId == pharmacyId)
-                .MaxAsync(x => (int?)x.ImportId) ?? 0) + 1;
-            _db.MedicineImports.Add(import);
-            await _db.SaveChangesAsync();
-            _db.PharmacyMedicineImportIdentities.Add(new PharmacyMedicineImportIdentity
+            var lockAcquired = await _db.Database.SqlQuery<int?>($"SELECT GET_LOCK({importLockName}, 15) AS `Value`").SingleAsync();
+            if (lockAcquired != 1)
+                throw new InvalidOperationException("Unable to allocate pharmacy import ID.");
+            try
             {
-                PharmacyId = pharmacyId,
-                ImportId = publicImportId,
-                ExistingImportId = import.Id
-            });
-            await _db.SaveChangesAsync();
-            await identityTransaction.CommitAsync();
+                publicImportId = (await _db.PharmacyMedicineImportIdentities
+                    .Where(x => x.PharmacyId == pharmacyId)
+                    .MaxAsync(x => (int?)x.ImportId) ?? 0) + 1;
+                _db.MedicineImports.Add(import);
+                await _db.SaveChangesAsync();
+                _db.PharmacyMedicineImportIdentities.Add(new PharmacyMedicineImportIdentity
+                {
+                    PharmacyId = pharmacyId,
+                    ImportId = publicImportId,
+                    ExistingImportId = import.Id
+                });
+                await _db.SaveChangesAsync();
+                await identityTransaction.CommitAsync();
+            }
+            finally
+            {
+                await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT RELEASE_LOCK({importLockName})");
+            }
         }
 
         try

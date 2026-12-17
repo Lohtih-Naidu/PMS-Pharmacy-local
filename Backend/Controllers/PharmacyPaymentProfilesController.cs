@@ -231,7 +231,7 @@ public sealed class PharmacyPaymentProfilesController(
     private async Task<PharmacyPaymentProfile> Edit(int pharmacyId, CancellationToken ct)
     {
         var profile = await db.PharmacyPaymentProfiles.FromSqlInterpolated(
-            $"SELECT * FROM [PharmacyPaymentProfiles] WITH (UPDLOCK, HOLDLOCK) WHERE [PharmacyId] = {pharmacyId}")
+            $"SELECT * FROM `PharmacyPaymentProfiles` WHERE `PharmacyId` = {pharmacyId} FOR UPDATE")
             .SingleOrDefaultAsync(ct);
         if (profile != null) return profile;
         profile = new PharmacyPaymentProfile { PharmacyId = pharmacyId };

@@ -273,7 +273,7 @@ public sealed class UnifiedAuthController : ControllerBase
             await _db.SaveChangesAsync();
         }
         catch (Exception ex) when (ex is DbUpdateException || ex is TimeoutException ||
-                                   ex is Microsoft.Data.SqlClient.SqlException ||
+                                   ex is MySqlConnector.MySqlException ||
                                    ex is InvalidOperationException)
         {
             _logger.LogError(ex, "Login audit persistence failed; correlation {TraceId}", HttpContext.TraceIdentifier);
