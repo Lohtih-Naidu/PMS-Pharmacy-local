@@ -938,7 +938,6 @@ export default function Medicines() {
     setImportFile(null)
     setImportMessage('')
     setImportErrors(null)
-    setImportId('')
     setImportStats(null)
     setImportRows([])
     setFallbackImportRows([])
@@ -1466,7 +1465,7 @@ export default function Medicines() {
                       )
                     }) : (
                       <tr>
-                        <td colSpan="29">
+                        <td colSpan="30">
                           <div className="dispense-empty-state">
                             <h3>No medicines found.</h3>
                             <p>Add medicines to your pharmacy catalogue or import an Excel sheet to start managing stock and pricing.</p>
@@ -2248,10 +2247,6 @@ export default function Medicines() {
                       </div>
                     </div>
                     <div className="med-detail-row" style={{ marginTop: '8px' }}>
-                      <div className="med-detail-item">
-                        <label>Expiry Date</label>
-                        <span style={{ fontWeight: 600, color: '#dc2626' }}>{formatExcelDate(viewingItem?.expiryDate || viewingItem?.ExpiryDate) || '-'}</span>
-                      </div>
                       <div className="med-detail-item">
                         <label>Status</label>
                         <div style={{ marginTop: '4px' }}>{getStatusBadge(viewingItem)}</div>

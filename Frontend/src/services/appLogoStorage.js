@@ -1,4 +1,4 @@
-import { apiUrl, authTokenFor, deleteSuperAdminLogo, uploadSuperAdminLogo } from '../config/api'
+import { apiUrl, authTokenFor, deleteSuperAdminLogo, uploadSuperAdminLogo } from '../config/api.js'
 
 const LOGO_DB_NAME = 'pms-branding-storage'
 const LOGO_STORE_NAME = 'assets'
@@ -516,14 +516,25 @@ export async function loadAppLogo() {
         headers: { 'ngrok-skip-browser-warning': 'true' },
       })
       if (response.ok) {
+        const responseType = String(response.headers?.get?.('content-type') || '')
+          .toLowerCase()
+          .split(';')[0]
+          .trim()
         const blob = await response.blob()
-        if (blob && blob.size > 0) {
+        const blobType = String(blob?.type || '').toLowerCase().split(';')[0].trim()
+        const mimeType = blobType || responseType
+        if (
+          blob &&
+          blob.size > 0 &&
+          (!responseType || responseType.startsWith('image/')) &&
+          mimeType.startsWith('image/')
+        ) {
           const updatedAt = new Date().toISOString()
           const remoteRecord = {
             key: LOGO_RECORD_KEY,
             blob,
             fileName: 'custom-logo',
-            mimeType: blob.type || response.headers.get('content-type') || 'image/png',
+            mimeType,
             size: blob.size,
             width: 0,
             height: 0,

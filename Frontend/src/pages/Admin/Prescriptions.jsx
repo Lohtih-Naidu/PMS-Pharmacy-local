@@ -146,7 +146,7 @@ export default function Prescriptions() {
         medicines: [{
           medicineId: Number(createForm.medicineName) || undefined,
           medicineName: createForm.medicineName,
-          days: Number(String(createForm.duration || '1').match(/\\d+/)?.[0] || 1),
+          days: Number(String(createForm.duration || '1').match(/\d+/)?.[0] || 1),
           dosage: createForm.dosage,
           frequency: createForm.frequency,
           duration: createForm.duration,
@@ -194,7 +194,7 @@ export default function Prescriptions() {
         medicines: [{
           medicineId: Number(editForm.medicineName) || undefined,
           medicineName: editForm.medicineName,
-          days: Number(String(editForm.duration || '1').match(/\\d+/)?.[0] || 1),
+          days: Number(String(editForm.duration || '1').match(/\d+/)?.[0] || 1),
           dosage: editForm.dosage,
           frequency: editForm.frequency,
           duration: editForm.duration,
@@ -247,7 +247,7 @@ export default function Prescriptions() {
   function openEdit(item) {
     const med = Array.isArray(item?.medicines) ? item.medicines[0] : {}
     setEditForm({
-      id: item?._id || item?.id,
+      id: item?.prescriptionId ?? item?._id ?? item?.id,
       patientName: item?.patientName || item?.patient?.name || '',
       doctorName: item?.doctorName || item?.doctor?.name || '',
       medicineName: med?.medicineName || med?.name || item?.medicineName || '',
@@ -432,7 +432,7 @@ export default function Prescriptions() {
                         <td>{getItemsCount(item)}</td>
                         <td>{getStatusBadge(item)}</td>
                         <td>
-                          <RowActions itemName={getRxId(item)} onView={() => setViewingItem(item)} onEdit={() => openEdit(item)} onStatus={() => handleComplete(item?._id || item?.id)} onDelete={() => handleCancel(item?._id || item?.id)} />
+                          <RowActions itemName={getRxId(item)} onView={() => setViewingItem(item)} onEdit={() => openEdit(item)} onStatus={() => handleComplete(item?.prescriptionId ?? item?._id ?? item?.id)} onDelete={() => handleCancel(item?.prescriptionId ?? item?._id ?? item?.id)} />
                         </td>
                       </tr>
                     )) : (

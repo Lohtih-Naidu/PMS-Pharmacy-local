@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getSuperAdminAuditLogs, getPharmacySuperAdminDashboard, getPharmacySuperAdminDashboardAnalytics, getSuperAdminPharmacies, listPharmacyAdmins } from '../../config/api'
+import { getSuperAdminAuditLogs, getPharmacySuperAdminDashboard, getSuperAdminPharmacies, listPharmacyAdmins } from '../../config/api'
 import SuperAdminSidebar from './SuperAdminSidebar'
 import SuperAdminTopbar from './SuperAdminTopbar'
 import DashboardGreeting from '../../components/DashboardGreeting'
@@ -47,6 +47,23 @@ function series(source) {
 function rowStatus(item) {
   const current = pick(item, ['status', 'isActive'], 'Active')
   return typeof current === 'boolean' ? current ? 'Active' : 'Inactive' : String(current)
+}
+
+function stockStatus(item) {
+  const explicit = pick(item, ['stockStatus', 'StockStatus', 'status', 'Status'], '')
+  if (explicit) return String(explicit)
+  const qty = numeric(pick(item, ['quantity', 'Quantity', 'stock', 'Stock', 'availableQuantity'], 0))
+  const minQty = numeric(pick(item, ['minimumStock', 'MinimumStock', 'reorderLevel', 'ReorderLevel'], 10))
+  if (qty <= 0) return 'Critical'
+  if (qty <= minQty) return 'Low'
+  return 'Normal'
+}
+
+const activateOnKey = (handler) => (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    handler()
+  }
 }
 
 
@@ -118,15 +135,13 @@ function SuperAdminDashboard() {
     setData(snapshot)
     setLoading(false)
 
-    // 2. Asynchronously load analytics and pharmacies in background without blocking UI render
+    // 2. Asynchronously load pharmacies in background without duplicating dashboard call
     Promise.allSettled([
-      getPharmacySuperAdminDashboardAnalytics(),
       getSuperAdminPharmacies({ page: 1, pageSize: 100 }),
-    ]).then(([analytics, pharmacies]) => {
+    ]).then(([pharmacies]) => {
       if (requestId !== dashboardRequest.current) return
       setData((current) => {
         const updated = { ...(current || snapshot) }
-        if (analytics.status === 'fulfilled') updated.analytics = unwrap(analytics.value)
         if (pharmacies.status === 'fulfilled') {
           const response = pharmacies.value
           const raw = response?.data?.pharmacies || response?.pharmacies || response?.data?.admins || response?.data || response || []
@@ -308,7 +323,7 @@ function SuperAdminDashboard() {
                 </div>
               </article>
 
-              <article className="stat-card stat-card-blue stat-card-link" onClick={() => navigate('/super-admin/admins')} tabIndex="0" role="button">
+              <article className="stat-card stat-card-blue stat-card-link" onClick={() => navigate('/super-admin/admins')} onKeyDown={activateOnKey(() => navigate('/super-admin/admins'))} tabIndex="0" role="button">
                 <div className="stat-icon-wrap blue">
                   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -325,7 +340,7 @@ function SuperAdminDashboard() {
                 </div>
               </article>
 
-              <article className="stat-card stat-card-amber stat-card-link" onClick={() => navigate('/super-admin/reports')} tabIndex="0" role="button" title="View revenue analytics and billing reports">
+              <article className="stat-card stat-card-amber stat-card-link" onClick={() => navigate('/super-admin/reports')} onKeyDown={activateOnKey(() => navigate('/super-admin/reports'))} tabIndex="0" role="button" title="View revenue analytics and billing reports">
                 <div className="stat-icon-wrap amber">
                   <span style={{ fontSize: '22px', fontWeight: 800, lineHeight: 1 }}>₹</span>
                 </div>
@@ -365,6 +380,7 @@ function SuperAdminDashboard() {
                     <div
                       className="sub-rev-kpi-card kpi-teal"
                       onClick={() => navigate('/super-admin/subscription-plans')}
+                      onKeyDown={activateOnKey(() => navigate('/super-admin/subscription-plans'))}
                       tabIndex="0"
                       role="button"
                       title="View all subscription plans and active subscribers"
@@ -392,6 +408,7 @@ function SuperAdminDashboard() {
                     <div
                       className="sub-rev-kpi-card kpi-amber"
                       onClick={() => navigate('/super-admin/reports')}
+                      onKeyDown={activateOnKey(() => navigate('/super-admin/reports'))}
                       tabIndex="0"
                       role="button"
                       title="View revenue analytics and billing reports"

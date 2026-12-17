@@ -369,7 +369,7 @@ function Login() {
       </form>
       <div className="auth-register-row">
         <div className="auth-register">New to PMS?</div>
-        <div className="create-account-btn">Create Account</div>
+        <Link to="/plan-inquiry" className="create-account-btn">Create Account</Link>
       </div>
       <div className="auth-meta">Your data is secure with us | Terms &amp; Conditions | Privacy Policy</div>
     </AuthLayout>

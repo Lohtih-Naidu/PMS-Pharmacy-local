@@ -19,7 +19,7 @@ export async function ensureMedicineCatalogReference() {
 const DEFAULT_API_BASE_URL = 'https://fiddling-suitably-cusp.ngrok-free.dev'
 const DEFAULT_API_ASSET_BASE_URL = DEFAULT_API_BASE_URL
 
-const env = typeof process !== 'undefined' ? process.env : {}
+const env = typeof globalThis.process !== 'undefined' ? globalThis.process.env : {}
 
 // Local API calls use Vite's server proxy so the browser stays on the same origin.
 export const API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.DEV) ? '' : (
@@ -81,7 +81,7 @@ export function parseJwtPayload(token) {
     if (parts.length !== 3) return null
     const base64Url = parts[1]
     const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/')
-    const decoded = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary')
+    const decoded = typeof atob === 'function' ? atob(base64) : globalThis.Buffer.from(base64, 'base64').toString('binary')
     const jsonPayload = decodeURIComponent(
       decoded
         .split('')
@@ -4565,9 +4565,11 @@ export const getSuperAdminRevenueReport = async (params = {}, options = {}) => {
     if (!res) return []
     if (Array.isArray(res)) return res
     if (Array.isArray(res.data)) return res.data
+    if (Array.isArray(res.pharmacyRevenue)) return res.pharmacyRevenue
     if (Array.isArray(res.items)) return res.items
     if (Array.isArray(res.records)) return res.records
     if (Array.isArray(res.reports)) return res.reports
+    if (Array.isArray(res.data?.pharmacyRevenue)) return res.data.pharmacyRevenue
     if (Array.isArray(res.data?.records)) return res.data.records
     if (Array.isArray(res.data?.items)) return res.data.items
     if (Array.isArray(res.data?.reports)) return res.data.reports
@@ -4635,6 +4637,14 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
     if (typeof window !== 'undefined' && window.print) window.print()
     return
   }
+  const escapeHtml = (value) =>
+    String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+
   const html = `
     <!DOCTYPE html>
     <html>
@@ -4651,7 +4661,7 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
       </head>
       <body>
         <h1>Pharmacy Platform Revenue Report</h1>
-        <p>Generated on ${new Date().toLocaleDateString('en-IN')}</p>
+        <p>Generated on ${escapeHtml(new Date().toLocaleDateString('en-IN'))}</p>
         <table>
           <thead>
             <tr>
@@ -4662,14 +4672,14 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
             ${items.map((r, i) => `
               <tr>
                 <td>${i + 1}</td>
-                <td>${r.admin || r.adminName || '-'}</td>
-                <td>${r.branch || r.branchName || r.pharmacyName || '-'}</td>
-                <td>₹${Number(r.purchases || 0).toLocaleString('en-IN')}</td>
-                <td>₹${Number(r.sales || 0).toLocaleString('en-IN')}</td>
-                <td>${r.prescriptions || 0}</td>
-                <td>₹${Number(r.gst || 0).toLocaleString('en-IN')}</td>
-                <td><strong>₹${Number(r.revenue || r.totalRevenue || 0).toLocaleString('en-IN')}</strong></td>
-                <td>${r.status || 'Completed'}</td>
+                <td>${escapeHtml(r.admin || r.adminName || '-')}</td>
+                <td>${escapeHtml(r.branch || r.branchName || r.pharmacyName || '-')}</td>
+                <td>₹${escapeHtml(Number(r.purchases || 0).toLocaleString('en-IN'))}</td>
+                <td>₹${escapeHtml(Number(r.sales || 0).toLocaleString('en-IN'))}</td>
+                <td>${escapeHtml(Number(r.prescriptions || 0))}</td>
+                <td>₹${escapeHtml(Number(r.gst || 0).toLocaleString('en-IN'))}</td>
+                <td><strong>₹${escapeHtml(Number(r.revenue || r.totalRevenue || 0).toLocaleString('en-IN'))}</strong></td>
+                <td>${escapeHtml(r.status || 'Completed')}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -4948,7 +4958,7 @@ function roleNotificationApi(base, authRole) {
     },
     send: async (payload) => {
       if (authRole === 'pharmacist') return unavailable('Pharmacist notification send')
-      const { pharmacyId } = pharmacyTenantContext('pharmacyAdmin')
+      const { pharmacyId } = superAdmin ? { pharmacyId: null } : pharmacyTenantContext('pharmacyAdmin')
       let bodyToSend = payload
       if (payload.recipientType) {
         let recipientType = payload.recipientType

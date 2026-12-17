@@ -173,14 +173,12 @@ export default function SubscriptionPlans() {
     loadPlans()
     loadRequests()
 
-    function onPlansUpdated(e) {
-      if (Array.isArray(e.detail)) {
-        setPlans(e.detail)
-      }
+    function onPlansUpdated() {
+      loadPlans()
     }
     function onStorageChange(e) {
       if (!e.key || e.key === 'pms_subscription_plans_v2') {
-        setPlans(getSubscriptionPlans())
+        loadPlans()
       }
     }
     window.addEventListener('pms:subscription-plans-updated', onPlansUpdated)

@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchSubscriptionPlans, getSubscriptionPlans, fetchSubscriptionPlansFromServer } from '../services/subscriptionPlansService'
-import { submitPlanInquiry } from '../services/planInquiryService'
 import {
   submitPublicDemoRequest,
   createPublicSubscriptionCheckout,
@@ -71,14 +70,27 @@ export default function PlanInquiry() {
   const [verifiedCheckout, setVerifiedCheckout] = useState(null)
   const [submittedData, setSubmittedData] = useState(null)
 
+  const checkoutIdempotencyRef = useRef({ signature: '', key: '' })
+  const initialStoredCheckout = (() => {
+    try {
+      const raw = sessionStorage.getItem(CHECKOUT_CONTEXT_KEY)
+      return raw ? JSON.parse(raw) : null
+    } catch {
+      return null
+    }
+  })()
+  const effectiveReturnOrderId = returnOrderId || initialStoredCheckout?.orderId || ''
+  const effectiveReturnToken = returnToken || initialStoredCheckout?.returnToken || ''
+
   useEffect(() => {
-    if (!returnOrderId || !returnToken) return
+    if (!effectiveReturnOrderId || !effectiveReturnToken) return
     let active = true
     setVerifyingPayment(true)
-    verifyPublicSubscriptionCheckout({ orderId: returnOrderId, returnToken })
+    verifyPublicSubscriptionCheckout({ orderId: effectiveReturnOrderId, returnToken: effectiveReturnToken })
       .then((res) => {
         if (!active) return
         setVerifiedCheckout(res?.data || res)
+        try { sessionStorage.removeItem(CHECKOUT_CONTEXT_KEY) } catch {}
       })
       .catch((err) => {
         if (!active) return
@@ -88,7 +100,7 @@ export default function PlanInquiry() {
         if (active) setVerifyingPayment(false)
       })
     return () => { active = false }
-  }, [returnOrderId, returnToken, showToast])
+  }, [effectiveReturnOrderId, effectiveReturnToken, showToast])
 
   const loadPlans = useCallback(async () => {
     try {
@@ -216,14 +228,29 @@ export default function PlanInquiry() {
         return
       }
 
+      const normalizedCycle = billingCycle === 'yearly' ? 'annual' : 'monthly'
+      const parsedBranchCount = Math.max(1, parseInt(form.branchCount, 10) || 1)
+      const checkoutSignature = `${currentPlan.id}|${normalizedCycle}|${form.email.trim().toLowerCase()}`
+      if (checkoutIdempotencyRef.current.signature !== checkoutSignature || !checkoutIdempotencyRef.current.key) {
+        checkoutIdempotencyRef.current = {
+          signature: checkoutSignature,
+          key: window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        }
+      }
       const payload = {
         ...form,
+        fullName: form.fullName.trim(),
+        pharmacyName: form.pharmacyName.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+        city: form.city.trim() || null,
+        branchCount: parsedBranchCount,
         planId: Number(currentPlan.id) || currentPlan.id,
         planCode: currentPlan.code,
         planName: currentPlan.name,
-        billingCycle,
+        billingCycle: normalizedCycle,
         returnUrl: `${window.location.origin}/plan-inquiry`,
-        idempotencyKey: window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        idempotencyKey: checkoutIdempotencyRef.current.key,
       }
       const response = await createPublicSubscriptionCheckout(payload)
       const checkout = responseData(response)
