@@ -98,6 +98,7 @@ export default function PharmacistMedicines() {
   const [assignedBranch, setAssignedBranch] = useState(() => getPharmacistAssignedBranch())
   const [warningDays, setWarningDays] = useState(DEFAULT_EXPIRY_WARNING_DAYS)
   const inFlightRef = useRef(false)
+  const refreshPendingRef = useRef(false)
 
   // Search & Filter state
   const [query, setQuery] = useState(() => new URLSearchParams(location.search || '').get('search') || '')
@@ -126,7 +127,7 @@ export default function PharmacistMedicines() {
 
   // Load medicines - fetch from backend API with authenticated pharmacist token & assigned branch
   async function loadMedicinesData(forceFresh = false) {
-    if (inFlightRef.current) return
+    if (inFlightRef.current) { refreshPendingRef.current = true; return }
     inFlightRef.current = true
 
     try {
@@ -157,12 +158,17 @@ export default function PharmacistMedicines() {
       const listParams = { authRole: 'pharmacist' }
       if (branchId) listParams.branchId = branchId
 
+      const res = await listMedicines(listParams, { cache: 'no-store', dedupe: false })
       const res = await listMedicines(listParams, { cache: 'no-store' })
       const serverList = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
       let combined = serverList
 
       try {
         const invParams = branchId ? { branchId } : {}
+        const invRes = await getPharmacistInventory(invParams, { cache: 'no-store', dedupe: false })
+        const inventory = returnList(invRes)
+        if (inventory.length > 0) {
+          combined = applyReturnedInventory(combined, inventory)
         const [invRes, detailsRes, pharmSettingsRes] = await Promise.allSettled([
           getPharmacistInventory(invParams, { cache: 'no-store' }),
           getInventoryStockDetails({ pageNumber: 1, pageSize: 100 }, { authRole: 'pharmacist', cache: 'no-store' }).catch(() => null),
@@ -227,6 +233,7 @@ export default function PharmacistMedicines() {
       }
 
       setAllMedicines(combined)
+      setViewingMedicine(current => current ? combined.find(item => String(getId(item)) === String(getId(current))) || current : null)
       setApiError(null)
     } catch (err) {
       console.error('Pharmacist Medicines fetch error:', err?.status || err?.message || err)
@@ -259,14 +266,18 @@ export default function PharmacistMedicines() {
     } finally {
       setLoading(false)
       inFlightRef.current = false
+      if (refreshPendingRef.current) {
+        refreshPendingRef.current = false
+        queueMicrotask(() => loadMedicinesData(true))
+      }
     }
   }
 
   useEffect(() => {
-    loadMedicinesData()
+    loadMedicinesData(true)
 
     function handleSync() {
-      loadMedicinesData()
+      loadMedicinesData(true)
     }
     function handleStorageSync(e) {
       if (e?.key && !['pms:inventory-sync-ts', 'workingBranchId', 'pharmacistAssignment', 'pharmacistUser'].includes(e.key)) return
@@ -279,6 +290,15 @@ export default function PharmacistMedicines() {
     }
     window.addEventListener('pms:medicines-updated', handleSync)
     window.addEventListener('pms:stock-updated', handleSync)
+    window.addEventListener('pms:medicine-returns-updated', handleSync)
+    window.addEventListener('focus', handleSync)
+    window.addEventListener('storage', handleSync)
+    return () => {
+      window.removeEventListener('pms:medicines-updated', handleSync)
+      window.removeEventListener('pms:stock-updated', handleSync)
+      window.removeEventListener('pms:medicine-returns-updated', handleSync)
+      window.removeEventListener('focus', handleSync)
+      window.removeEventListener('storage', handleSync)
     window.addEventListener('storage', handleStorageSync)
     document.addEventListener('visibilitychange', handleVisibilitySync)
     return () => {

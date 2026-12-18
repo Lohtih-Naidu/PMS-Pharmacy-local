@@ -3052,24 +3052,10 @@ export const pharmacistReturnsApi = {
   },
   historyItem: (requestId, options = {}) => pharmacistReturnRequest(replacePathParams('pharmacy/returns/history/{requestId}', { requestId }), { method: 'GET', ...options }),
   approveHistoryItem: async (requestId, payload = {}) => {
-    try {
-      return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/history/{requestId}/approve', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
-    } catch (err) {
-      if (err.status === 404 || err.status === 405) {
-        return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/{requestId}/approve', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
-      }
-      throw err
-    }
+    return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/history/{requestId}/approve', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
   },
   cancelHistoryItem: async (requestId, payload = {}) => {
-    try {
-      return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/history/{requestId}/cancel', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
-    } catch (err) {
-      if (err.status === 404 || err.status === 405) {
-        return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/{requestId}/cancel', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
-      }
-      throw err
-    }
+    return await pharmacistReturnRequest(replacePathParams('pharmacy/returns/history/{requestId}/cancel', { requestId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
   },
 
   // Seamless alias methods for Returns.jsx UI
@@ -3238,6 +3224,15 @@ export function writeLocalStockTransfers() { }
 
 export const getPharmacyAlerts = (options = {}) => request('pharmacy/alerts', { cache: 'no-store', authRole: 'pharmacyAdmin', ...options })
 export const getPharmacyAuditLogs = (params = {}) => request(`pharmacy/audit-logs${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export function getPharmacistReport(type, params = {}, options = {}) {
+  const paths = {
+    'daily-sales': 'pharmacy/reports/daily-sales', 'stock-summary': 'pharmacist/inventory',
+    'audit-logs': 'pharmacy/audit-logs', payments: 'pharmacy/payments', expiry: 'pharmacy/reports/expiry',
+    purchases: 'pharmacy/reports/purchases', 'stock-movement': 'pharmacy/reports/stock-movement', 'top-selling': 'pharmacy/reports/top-selling',
+  }
+  if (!paths[type]) throw new Error('Unknown pharmacist report.')
+  return request(paths[type] + queryString(params), { ...options, cache: 'no-store', dedupe: false, maxRetries: 0, authRole: 'pharmacist' })
+}
 export const getPharmacyDashboard = () => request('pharmacy/dashboard')
 export const getPharmacyPayments = (params = {}, options = {}) => request(`pharmacy/payments${queryString(params)}`, { cache: 'no-store', ...options, authRole: 'pharmacyAdmin' })
 export const getPharmacyExpiryReport = (params = {}) => request(`pharmacy/reports/expiry${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
@@ -3248,16 +3243,20 @@ export const getPharmacyStockSummaryReport = () => request('pharmacy/reports/sto
 export const getPharmacyTopSellingReport = (params = {}) => request(`pharmacy/reports/top-selling${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
 export const getPharmacyAdminDashboard = (params = {}, options = {}) => request(`pharmacy/dashboard${queryString(params)}`, { ...options, authRole: 'pharmacyAdmin' })
 export const getPharmacistDashboard = (options = {}) => request('pharmacist/dashboard', { cache: 'no-store', authRole: 'pharmacist', ...options })
-export const getPharmacistInventory = async (params = {}) => {
+export const getPharmacistInventory = async (params = {}, options = {}) => {
   const branchId = params.branchId || params.BranchId
   try {
     return await request(`pharmacist/inventory${queryString(params)}`, {
+      cache: 'no-store',
+      ...options,
       authRole: 'pharmacist',
       ...(branchId ? { tenantBranchId: branchId } : {})
     })
   } catch (err) {
     if (err.status === 404) {
       return await request(`inventory${queryString(params)}`, {
+        cache: 'no-store',
+        ...options,
         authRole: 'pharmacist',
         ...(branchId ? { tenantBranchId: branchId } : {})
       })

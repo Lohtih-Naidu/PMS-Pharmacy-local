@@ -42,6 +42,7 @@ public class MedicineBatch
 
     public string? RecallReason { get; set; }
 
+    // Match the timestamp(6) concurrency column in the MySQL schema.
     public DateTime RowVersion { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
