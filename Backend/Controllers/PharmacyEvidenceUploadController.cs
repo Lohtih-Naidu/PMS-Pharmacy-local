@@ -13,11 +13,12 @@ namespace AuthDemo.Controllers;
 [Route("api/pharmacy")]
 public sealed class PharmacyEvidenceUploadController : ControllerBase
 {
-    private const long MaxImageBytes = 10 * 1024 * 1024;
+    private const long MaxImageBytes = PharmacyEvidenceService.MaxImageBytes;
     private readonly AppDbContext _db;
     private readonly PharmacyWorkflowAccess _access;
-    public PharmacyEvidenceUploadController(AppDbContext db, PharmacyWorkflowAccess access)
-    { _db = db; _access = access; }
+    private readonly PharmacyEvidenceService _evidenceService;
+    public PharmacyEvidenceUploadController(AppDbContext db, PharmacyWorkflowAccess access, PharmacyEvidenceService evidenceService)
+    { _db = db; _access = access; _evidenceService = evidenceService; }
 
     [HttpPost("evidence")]
     [Consumes("multipart/form-data")]
@@ -125,31 +126,24 @@ public sealed class PharmacyEvidenceUploadController : ControllerBase
     private async Task<IActionResult> SaveImage(IFormFile file, int pharmacy, int branch, int user,
         string kind, int? draftId, int? prescriptionId, int? billId)
     {
-        if (file == null || file.Length <= 0 || file.Length > MaxImageBytes)
-            return BadRequest(new { message = "Upload a nonempty image no larger than 10 MB." });
-        await using var input = file.OpenReadStream();
-        using var memory = new MemoryStream();
-        await input.CopyToAsync(memory);
-        var bytes = memory.ToArray();
-        if (bytes.LongLength != file.Length || bytes.Length > MaxImageBytes)
-            return BadRequest(new { message = "Image size mismatch." });
-        var mime = DetectImage(bytes);
-        if (mime == null) return BadRequest(new { message = "Only valid JPEG, PNG or WebP images are accepted." });
-        var evidence = new PharmacyUploadedEvidence {
-            PharmacyId = pharmacy, BranchId = branch, UploadedByUserId = user, EvidenceType = kind,
-            DraftId = draftId, PrescriptionId = prescriptionId, BillId = billId,
-            FileName = Path.GetFileName(file.FileName ?? "image")[..Math.Min(255, Path.GetFileName(file.FileName ?? "image").Length)],
-            ContentType = mime, Content = bytes, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
-        _db.PharmacyUploadedEvidences.Add(evidence);
+        var (validated, error) = await _evidenceService.ValidateAndSanitizeAsync(file);
+        if (error != null)
+            return StatusCode(error.StatusCode, new { code = error.Code, message = error.Message });
+
+        var evidence = _evidenceService.CreateEntity(validated!, pharmacy, branch, user, kind, draftId, prescriptionId, billId);
         await _db.SaveChangesAsync();
-        return StatusCode(201, new { data = new { evidenceId = evidence.Id, evidence.EvidenceType, evidence.FileName,
-            evidence.ContentType, sizeBytes = bytes.Length, imageUrl = $"/api/pharmacy/evidence/{evidence.Id}" } });
-    }
-    private static string? DetectImage(byte[] bytes)
-    {
-        if (bytes.Length >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) return "image/jpeg";
-        if (bytes.Length >= 8 && bytes.AsSpan(0, 8).SequenceEqual(new byte[] {137,80,78,71,13,10,26,10})) return "image/png";
-        if (bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8)) return "image/webp";
-        return null;
+
+        return StatusCode(201, new
+        {
+            data = new
+            {
+                evidenceId = evidence.Id,
+                evidence.EvidenceType,
+                evidence.FileName,
+                evidence.ContentType,
+                sizeBytes = validated!.CleanBytes.Length,
+                imageUrl = $"/api/pharmacy/evidence/{evidence.Id}"
+            }
+        });
     }
 }
