@@ -506,7 +506,7 @@ for (const browserInfo of browsers) {
       })()`)
       await new Promise((r) => setTimeout(r, 80))
       await evaluate("document.querySelector('#med-expiryDate').closest('form').requestSubmit()")
-      await waitFor("!document.querySelector('#med-expiryDate') && document.querySelector('.branch-table')?.textContent?.includes('${safeDateIso}')")
+      await waitFor(`!document.querySelector('#med-expiryDate') && document.querySelector('.branch-table')?.textContent?.includes('${safeDateIso}')`)
       assert.equal(apiServer.batchUpdateCalls.some((c) => c.batchId === 101 && c.expiryDate === safeDateIso), true)
 
       // Expired PCM001 must disappear from Expiry Alerts after moving to a safe future date
@@ -531,7 +531,7 @@ for (const browserInfo of browsers) {
       })()`)
       await new Promise((r) => setTimeout(r, 80))
       await evaluate("document.querySelector('#med-expiryDate').closest('form').requestSubmit()")
-      await waitFor("!document.querySelector('#med-expiryDate') && document.querySelector('.branch-table')?.textContent?.includes('${soonDateIso}')")
+      await waitFor(`!document.querySelector('#med-expiryDate') && document.querySelector('.branch-table')?.textContent?.includes('${soonDateIso}')`)
 
       await cmd('Page.navigate', { url: `${baseUrl}/admin/expiry-alerts` })
       await waitFor("document.body.textContent.includes('PCM001') && document.body.textContent.includes('Expiring Soon')")
