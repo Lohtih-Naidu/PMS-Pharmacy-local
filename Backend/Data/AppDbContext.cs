@@ -151,6 +151,10 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<PharmacyInvoiceSnapshot> PharmacyInvoiceSnapshots { get; set; }
     public DbSet<AdminNotificationSetting> AdminNotificationSettings { get; set; }
     public DbSet<NotificationEmailOutbox> NotificationEmailOutboxes { get; set; }
+    public DbSet<PharmacyCaptureDevice> PharmacyCaptureDevices { get; set; }
+    public DbSet<PharmacyCapturePairing> PharmacyCapturePairings { get; set; }
+    public DbSet<PharmacyPrescriptionCaptureSession> PharmacyPrescriptionCaptureSessions { get; set; }
+    public DbSet<PharmacyCaptureEventOutbox> PharmacyCaptureEventOutboxes { get; set; }
 
     // =====================================================
     // MODEL CONFIGURATION
@@ -1187,6 +1191,33 @@ public DbSet<Branch> Branches { get; set; }
             e.HasOne(x => x.PharmacyReturn).WithOne()
                 .HasForeignKey<PharmacyPatientReturnRequestLine>(x => x.PharmacyReturnId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PharmacyCaptureDevice>(e =>
+        {
+            e.HasIndex(x => x.DeviceId).IsUnique();
+            e.HasIndex(x => new { x.PharmacistUserId, x.PharmacyId, x.BranchId, x.RevokedAt });
+        });
+
+        modelBuilder.Entity<PharmacyCapturePairing>(e =>
+        {
+            e.HasIndex(x => x.PairingId).IsUnique();
+            e.HasIndex(x => new { x.PharmacistUserId, x.ExpiresAt });
+        });
+
+        modelBuilder.Entity<PharmacyPrescriptionCaptureSession>(e =>
+        {
+            e.HasIndex(x => x.SessionId).IsUnique();
+            e.HasIndex(x => x.OpenDraftId).IsUnique();
+            e.HasIndex(x => new { x.PharmacistUserId, x.DeviceId, x.State, x.ExpiresAt });
+            e.HasIndex(x => new { x.DraftId, x.State });
+            e.HasIndex(x => new { x.PharmacistUserId, x.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<PharmacyCaptureEventOutbox>(e =>
+        {
+            e.HasIndex(x => x.EventId).IsUnique();
+            e.HasIndex(x => new { x.DispatchedAt, x.Id });
         });
     }
 }

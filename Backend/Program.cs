@@ -117,6 +117,8 @@ builder.Services.AddScoped<AdminNotificationService>();
 builder.Services.AddHostedService<PharmacySubscriptionEmailWorker>();
 builder.Services.AddHostedService<SubscriptionPurchaseNotificationWorker>();
 builder.Services.AddHostedService<NotificationEmailWorker>();
+builder.Services.AddScoped<PharmacyEvidenceService>();
+builder.Services.AddHostedService<CaptureEventOutboxWorker>();
 
 // =====================================================
 // CONTROLLERS
@@ -592,5 +594,6 @@ app.MapGet(
 
 app.MapControllers();
 app.MapHub<AuthDemo.Hubs.PharmacyHub>("/hubs/pharmacy");
+app.MapHub<AuthDemo.Hubs.PrescriptionCaptureHub>("/hubs/prescription-capture");
 
 app.Run();

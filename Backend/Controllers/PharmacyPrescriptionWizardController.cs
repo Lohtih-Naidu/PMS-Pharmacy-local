@@ -26,7 +26,7 @@ public sealed class PrescriptionWizardDto
     [MaxLength(30)] public string? PhoneNumber { get; set; }
     [Range(0, 125)] public int Age { get; set; }
     [MaxLength(30)] public string? Gender { get; set; }
-    [Required, MaxLength(200)] public string DoctorName { get; set; } = "";
+    [MaxLength(200)] public string? DoctorName { get; set; }
     public DateTime? PrescriptionDate { get; set; }
     public string? Notes { get; set; }
     public List<WizardLineDto> Medicines { get; set; } = new();
@@ -136,6 +136,7 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
             .Select(x => new { id = x.Id, x.FileName, x.ContentType, x.UploadedAt }).ToListAsync(cancellationToken);
         return Ok(new { data = new { draft.Id, draft.PublicPatientId, draft.PatientName, draft.PatientPhone, draft.PatientAge,
             draft.PatientGender, draft.DoctorName, draft.PrescriptionDate, draft.Notes, draft.Status, draft.SubmittedPrescriptionId,
+            draft.AcceptedEvidenceId,
             medicines = draft.Lines.Select(x => new { x.MedicineId, x.MedicineName, x.Strength, morning = x.MorningUnits,
                 afternoon = x.AfternoonUnits, evening = x.EveningUnits, durationDays = x.DurationDays, x.Quantity, x.UnitPrice, x.Amount, x.Instructions }),
             totalQuantity = draft.Lines.Sum(x => x.Quantity), totalPayable = draft.Lines.Sum(x => x.Amount), photos } });
@@ -202,10 +203,11 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
                 Age = draft.PatientAge, Gender = draft.PatientGender, SourceSystem = "PharmacyStandalone" };
             _db.Patients.Add(patient); await _db.SaveChangesAsync();
         }
-        var doctor = await _db.Doctors.FirstOrDefaultAsync(x => x.PharmacyId == a.Pharmacy && x.BranchId == a.Branch && x.Name == draft.DoctorName && x.SourceSystem == "PharmacyStandalone");
+        var doctorName = string.IsNullOrWhiteSpace(draft.DoctorName) ? "Walk-in / External Doctor" : draft.DoctorName.Trim();
+        var doctor = await _db.Doctors.FirstOrDefaultAsync(x => x.PharmacyId == a.Pharmacy && x.BranchId == a.Branch && x.Name == doctorName && x.SourceSystem == "PharmacyStandalone");
         if (doctor == null)
         {
-            doctor = new Doctor { PharmacyId = a.Pharmacy, BranchId = a.Branch, Name = draft.DoctorName,
+            doctor = new Doctor { PharmacyId = a.Pharmacy, BranchId = a.Branch, Name = doctorName,
                 SourceSystem = "PharmacyStandalone", IsActive = true, CreatedAt = DateTime.UtcNow };
             _db.Doctors.Add(doctor); await _db.SaveChangesAsync();
         }
@@ -233,15 +235,45 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         draft.Status = "Submitted"; draft.SubmittedPrescriptionId = rx.Id; draft.UpdatedAt = DateTime.UtcNow;
         var photos = await _db.PharmacyUploadedEvidences.Where(x => x.DraftId == id && x.PharmacyId == a.Pharmacy && x.BranchId == a.Branch).ToListAsync();
         foreach (var photo in photos) photo.PrescriptionId = rx.Id;
+        if (!draft.AcceptedEvidenceId.HasValue && photos.Count > 0)
+            draft.AcceptedEvidenceId = photos.OrderByDescending(x => x.UploadedAt).ThenByDescending(x => x.Id).Select(x => (int?)x.Id).FirstOrDefault();
+
+        var openCaptureSessions = await _db.PharmacyPrescriptionCaptureSessions
+            .Where(s => s.OpenDraftId == id)
+            .ToListAsync();
+        var now = DateTime.UtcNow;
+        foreach (var cs in openCaptureSessions)
+        {
+            cs.State = PharmacyPrescriptionCaptureSession.StateCancelled;
+            cs.OpenDraftId = null;
+            cs.CancelledAt = now;
+            cs.Version++;
+            _db.PharmacyCaptureEventOutboxes.Add(new PharmacyCaptureEventOutbox
+            {
+                EventId = $"evt_{Guid.NewGuid():N}",
+                EventType = "capture.cancelled",
+                SessionId = cs.SessionId,
+                DraftId = cs.DraftId,
+                PharmacyId = cs.PharmacyId,
+                BranchId = cs.BranchId,
+                PharmacistUserId = cs.PharmacistUserId,
+                DeviceId = cs.DeviceId,
+                State = cs.State,
+                Version = cs.Version,
+                OccurredAt = now
+            });
+        }
+
         await _db.SaveChangesAsync(); await tx.CommitAsync();
         return StatusCode(201, new { data = new { prescriptionId = rx.Id, patientId = patient.PharmacyPatientId, status = rx.Status,
+            acceptedEvidenceId = draft.AcceptedEvidenceId,
             totalQuantity = draft.Lines.Sum(x => x.Quantity), estimatedMedicineTotal = draft.Lines.Sum(x => x.Amount),
             note = "Use existing generate-bill and dispensing APIs; price estimate is not a final tax invoice." } });
     }
 
     private async Task<(List<PharmacyPrescriptionDraftLine>? Lines, string? Error)> BuildLines(PrescriptionWizardDto dto, int pharmacy, int branch)
     {
-        if (string.IsNullOrWhiteSpace(dto.PatientName) || string.IsNullOrWhiteSpace(dto.DoctorName)) return (null, "Patient and doctor names are required.");
+        if (string.IsNullOrWhiteSpace(dto.PatientName)) return (null, "Patient name is required.");
         if (dto.Medicines == null || dto.Medicines.Count > 100) return (null, "Add no more than 100 medicines.");
         if (dto.Medicines.Count == 0) return (new List<PharmacyPrescriptionDraftLine>(), null);
         if (dto.Medicines.Any(x => x.MedicineId <= 0 || x.DurationDays is < 1 or > 365 ||
@@ -271,7 +303,7 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         draft.PublicPatientId = dto.PatientId; draft.PatientName = dto.PatientName.Trim();
         draft.PatientPhone = dto.PhoneNumber?.Trim() ?? ""; draft.PatientAge = dto.Age;
         draft.PatientGender = string.IsNullOrWhiteSpace(dto.Gender) ? "Unknown" : dto.Gender.Trim();
-        draft.DoctorName = dto.DoctorName.Trim(); draft.Notes = dto.Notes?.Trim() ?? "";
+        draft.DoctorName = dto.DoctorName?.Trim() ?? ""; draft.Notes = dto.Notes?.Trim() ?? "";
         draft.PrescriptionDate = dto.PrescriptionDate ?? DateTime.UtcNow;
         draft.UpdatedAt = DateTime.UtcNow;
     }

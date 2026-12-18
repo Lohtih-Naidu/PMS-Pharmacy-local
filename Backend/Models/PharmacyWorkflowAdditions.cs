@@ -17,6 +17,7 @@ public sealed class PharmacyPrescriptionDraft
     public string Notes { get; set; } = "";
     public string Status { get; set; } = "Draft";
     public int? SubmittedPrescriptionId { get; set; }
+    public int? AcceptedEvidenceId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public List<PharmacyPrescriptionDraftLine> Lines { get; set; } = new();
