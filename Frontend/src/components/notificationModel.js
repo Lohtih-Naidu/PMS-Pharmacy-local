@@ -50,11 +50,17 @@ export function normalizeNotification(item, folder = 'inbox') {
   const timestamp = (sent ? item.sentAt ?? item.sent_at ?? item.SentAt : receivedAt)
     || item.createdAt || item.created_at || item.CreatedAt || item.CreatedOn
     || item.sentAt || item.timestamp || item.createdDate || item.CreatedDate || item.date || ''
+  const category = String(item.category ?? item.Category ?? item.type ?? item.Type ?? '')
+  const subscription = item.subscription ?? item.Subscription ?? item.metadata?.subscription ?? item.Metadata?.Subscription ?? item.data?.subscription ?? item.planDetails
+  const requestId = item.subscriptionRequestId ?? item.SubscriptionRequestId ?? item.metadata?.subscriptionRequestId ?? item.Metadata?.SubscriptionRequestId ?? item.data?.subscriptionRequestId ?? subscription?.subscriptionRequestId ?? subscription?.id ?? subscription?.Id
   return {
     id: id == null ? '' : String(id),
     title: item.title ?? item.subject ?? item.Title ?? item.Subject ?? 'Pharmacy System Notification',
     message: item.message ?? item.body ?? item.content ?? item.description ?? item.Message ?? item.Body ?? item.Content ?? '',
     status: folder === 'sent' || state === 'sent' ? 'sent' : (read === true || read === 1 || read === 'true' ? 'read' : 'unread'),
+    ...(category ? { category } : {}),
+    ...(requestId != null ? { subscriptionRequestId: String(requestId) } : {}),
+    ...(subscription && typeof subscription === 'object' ? { subscriptionDetails: subscriptionPaymentDetails(subscription) } : {}),
     createdAt: notificationTimestamp(timestamp),
     sender: item.senderName ?? item.SenderName ?? item.sender?.name ?? item.sender ?? item.createdByName ?? item.CreatedByName ?? item.From ?? '',
     recipient: item.recipientName ?? item.RecipientName ?? item.recipient?.name ?? item.audienceLabel ?? item.To ?? '',
@@ -103,4 +109,43 @@ export function notificationError(error, operation = '') {
     return operation === 'recipients' ? 'Unable to load recipients. Please try again later.' : 'Unable to complete this notification request. Please try again later.'
   }
   return error?.message || 'Unable to load notifications.'
+}
+
+// Keep only displayable subscription/payment fields; never retain gateway secrets.
+export function subscriptionPaymentDetails(source = {}) {
+  if (!source || typeof source !== 'object') source = {}
+  const read = (key) => source[key] ?? source[key[0].toUpperCase() + key.slice(1)]
+  const payment = read('payment') || {}
+  const gateway = read('gateway') || {}
+  const money = (value) => String(value).trim() !== '' && value != null && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null
+  const paise = money(read('quotedAmountPaise'))
+  const interval = Number(read('billingIntervalMonths'))
+  return {
+    id: read('id') ?? read('subscriptionRequestId') ?? '',
+    planName: read('planName') || '',
+    pharmacyName: read('pharmacyName') || '',
+    fullName: read('fullName') || '',
+    email: read('email') || '', phone: read('phone') || '', city: read('city') || '',
+    branchCount: read('branchCount') ?? null, branchLimit: read('branchLimit') ?? null,
+    status: read('status') || '',
+    billingFrequency: read('billingCycle') || read('billingFrequency') || (interval === 12 ? 'annual' : interval === 1 ? 'monthly' : ''),
+    quotedAmount: paise == null ? money(read('quotedAmountInr')) : paise / 100,
+    paidAmount: money(read('paidAmount') ?? payment.paidAmount ?? payment.PaidAmount),
+    currency: read('currency') || '',
+    paymentStatus: read('paymentStatus') ?? payment.status ?? payment.Status ?? '',
+    provider: read('provider') ?? read('gatewayProvider') ?? payment.provider ?? payment.Provider ?? gateway.provider ?? gateway.Provider ?? '',
+    environment: read('environment') ?? payment.environment ?? payment.Environment ?? gateway.environment ?? gateway.Environment ?? '',
+    orderId: read('orderId') ?? payment.orderId ?? payment.OrderId ?? read('paymentReference') ?? '',
+    paymentId: read('paymentId') ?? payment.paymentId ?? payment.PaymentId ?? '',
+    paymentMethod: read('paymentMethod') ?? payment.method ?? payment.Method ?? '',
+    paidAt: read('paidAt') || payment.paidAt || payment.PaidAt || '',
+    createdAt: read('createdAt') || '',
+  }
+}
+
+export function subscriptionMoney(amount, currency) {
+  if (amount == null) return 'Not supplied by server'
+  if (!/^[A-Z]{3}$/.test(String(currency))) return String(amount) + ' (currency not supplied)'
+  try { return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amount) }
+  catch { return String(amount) + ' ' + currency }
 }

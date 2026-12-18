@@ -315,6 +315,13 @@ function AdminDashboard() {
       }, 150)
     }
 
+    const refreshVisibleDashboard = () => { if (document.visibilityState !== 'hidden') handleDashboardSync() }
+    const reportInterval = setInterval(refreshVisibleDashboard, 30000)
+    window.addEventListener('focus', refreshVisibleDashboard)
+    window.addEventListener('online', refreshVisibleDashboard)
+    window.addEventListener('pms:payments-updated', refreshVisibleDashboard)
+    window.addEventListener('pms:reports-updated', refreshVisibleDashboard)
+    document.addEventListener('visibilitychange', refreshVisibleDashboard)
     window.addEventListener('pms:medicines-updated', handleDashboardSync)
     window.addEventListener('pms:stock-updated', handleDashboardSync)
     window.addEventListener('pms:purchase-orders-updated', handleDashboardSync)
@@ -322,6 +329,12 @@ function AdminDashboard() {
     window.addEventListener('storage', handleDashboardSync)
 
     return () => {
+      clearInterval(reportInterval)
+      window.removeEventListener('focus', refreshVisibleDashboard)
+      window.removeEventListener('online', refreshVisibleDashboard)
+      window.removeEventListener('pms:payments-updated', refreshVisibleDashboard)
+      window.removeEventListener('pms:reports-updated', refreshVisibleDashboard)
+      document.removeEventListener('visibilitychange', refreshVisibleDashboard)
       isMounted = false
       clearTimeout(syncTimeout)
       dashboardRequest.current += 1

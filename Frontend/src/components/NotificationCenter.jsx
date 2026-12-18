@@ -9,7 +9,7 @@ import {
 import { hasPermission, readAdminPermissions } from '../config/permissions'
 import { useToast } from './ToastProvider'
 import { useLanguage } from '../i18n/language'
-import { NOTIFICATION_AUDIENCES, notificationBody, notificationError, notificationList, notificationPayload, normalizeNotification, recipientRole } from './notificationModel'
+import { NOTIFICATION_AUDIENCES, notificationBody, notificationError, notificationList, notificationPayload, normalizeNotification, recipientRole, subscriptionPaymentDetails, subscriptionMoney } from './notificationModel'
 import { fetchAdminOperationalAlerts, inferBackendNotificationMeta } from './adminNotificationAlerts'
 import {
   getLocalInquiries,
@@ -48,6 +48,7 @@ function TrashIcon() {
 
 function isSubscriptionRequestNotification(item) {
   if (!item) return false
+  if (item.subscriptionRequestId || /^subscription[._-]/i.test(item.category || '')) return true
   if (item.isPlanInquiry || item.category === 'plan_inquiry' || item.category === 'subscription_request') return true
   const title = String(item.title || '').toLowerCase()
   const message = String(item.message || '').toLowerCase()
@@ -57,6 +58,7 @@ function isSubscriptionRequestNotification(item) {
 }
 
 function extractSubscriptionRequestId(item) {
+  if (item?.subscriptionRequestId) return String(item.subscriptionRequestId)
   if (item?.serverId) return String(item.serverId)
   if (item?.inquiryId) return String(item.inquiryId)
   const msg = String(item?.message || '')
@@ -83,12 +85,12 @@ function parseDetailsFromNotification(item, reqId) {
     pharmacyName: (senderMatch ? senderMatch[2].trim() : '') || 'Pharmacy / Clinic',
     email: emailMatch ? emailMatch[1].trim() : '',
     phone: phoneMatch ? phoneMatch[1].trim() : '',
-    planName: planMatch ? planMatch[1].trim() : 'Starter Pharmacy',
-    billingFrequency: freqMatch ? (freqMatch[1].toLowerCase().includes('annual') ? 'annual' : 'monthly') : 'monthly',
-    branchCount: '1',
+    planName: planMatch ? planMatch[1].trim() : '',
+    billingFrequency: freqMatch ? (freqMatch[1].toLowerCase().includes('annual') ? 'annual' : 'monthly') : '',
+    branchCount: null,
     city: '',
     message: noteMatch ? noteMatch[1].trim() : (msg.includes('ready to review') ? '' : msg),
-    status: 'Pending',
+    status: 'Unknown',
     createdAt: item?.createdAt || new Date().toISOString(),
   }
 }
@@ -152,6 +154,8 @@ export default function NotificationCenter({ role }) {
   const [inquiryLoading, setInquiryLoading] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const viewDialog = useRef(null)
+  const inquiryRequest = useRef(0)
+  const [inquiryError, setInquiryError] = useState('')
 
   const adminPerms = useMemo(() => (role === 'pharmacyAdmin' ? readAdminPermissions() : {}), [role])
   const canViewStock = role === 'pharmacyAdmin' && hasPermission(adminPerms, 'Stock', 'view')
@@ -427,6 +431,8 @@ export default function NotificationCenter({ role }) {
   }
 
   async function openViewDetails(item) {
+    const requestSequence = ++inquiryRequest.current
+    setInquiryError('')
     setViewModalOpen(true)
     setInquiryLoading(true)
     setViewInquiry(null)
@@ -461,38 +467,32 @@ export default function NotificationCenter({ role }) {
         const res = await getSuperAdminSubscriptionRequest(reqId)
         if (res) {
           const rec = res.data || res
-          const resolvedPlanName = rec.planName || (rec.planId === 1 ? 'Starter Pharmacy' : rec.planId === 2 ? 'Professional Chain' : rec.planId === 3 ? 'Hospital Network' : (localMatch?.planName || 'Starter Pharmacy'))
-          const resolvedMonthly = rec.planId === 1 ? 1499 : rec.planId === 2 ? 3999 : rec.planId === 3 ? 8999 : (localMatch?.price || 1499)
-          const resolvedYearly = rec.planId === 1 ? 1199 : rec.planId === 2 ? 3199 : rec.planId === 3 ? 7199 : (localMatch?.yearlyPrice || 1199)
-
+          if (requestSequence !== inquiryRequest.current) return
+          const suppliedDetails = Object.fromEntries(Object.entries(subscriptionPaymentDetails(rec)).filter(([, value]) => value !== '' && value != null))
           setViewInquiry({
+            ...item.subscriptionDetails,
             ...localMatch,
             ...rec,
+            ...suppliedDetails,
             serverId: reqId,
-            id: localMatch?.id || `srv-inq-${reqId}`,
-            fullName: rec.fullName || localMatch?.fullName || 'Applicant',
-            pharmacyName: rec.pharmacyName || localMatch?.pharmacyName || 'Pharmacy',
-            email: rec.email || localMatch?.email || '',
-            phone: rec.phone || localMatch?.phone || '',
-            city: rec.city || localMatch?.city || '',
-            branchCount: rec.branchCount || localMatch?.branchCount || 1,
-            planName: resolvedPlanName,
-            planId: rec.planId || localMatch?.planId || 1,
-            monthlyPrice: resolvedMonthly,
-            yearlyPrice: resolvedYearly,
-            billingFrequency: rec.billingFrequency || localMatch?.billingCycle || 'monthly',
-            message: rec.message || localMatch?.message || '',
-            status: rec.status || localMatch?.status || 'Pending',
-            createdAt: rec.createdAt || localMatch?.createdAt || item.createdAt,
+            id: rec.id || reqId,
+            message: rec.message || '',
           })
           setInquiryLoading(false)
           return
         }
       } catch (err) {
-        console.warn('Could not load subscription request from server:', err?.message)
+        if (requestSequence !== inquiryRequest.current) return
+        setInquiryError(err?.message || 'Could not load current subscription details. Showing only the notification snapshot.')
       }
     }
 
+    if (requestSequence !== inquiryRequest.current) return
+    if (item.subscriptionDetails?.planName || item.subscriptionDetails?.orderId) {
+      setViewInquiry({ ...item.subscriptionDetails, serverId: reqId })
+      setInquiryLoading(false)
+      return
+    }
     if (localMatch) {
       setViewInquiry(localMatch)
       setInquiryLoading(false)
@@ -655,6 +655,7 @@ export default function NotificationCenter({ role }) {
                 ) : null}
               </div>
               <p translate="no">{item.message}</p>
+              {role === 'superAdmin' && item.subscriptionDetails?.planName ? <p translate="no"><strong>Plan:</strong> {item.subscriptionDetails.planName} {item.subscriptionDetails.billingFrequency} · <strong>Quoted amount:</strong> {subscriptionMoney(item.subscriptionDetails.quotedAmount, item.subscriptionDetails.currency)}{item.subscriptionDetails.orderId ? ' · Order: ' + item.subscriptionDetails.orderId : ''}</p> : null}
               {metaPairs.length > 0 ? (
                 <dl className="notification-center-fields" translate="no">
                   {metaPairs.map(([label, val]) => (
@@ -716,7 +717,7 @@ export default function NotificationCenter({ role }) {
           <header className="inquiry-modal-header">
             <div className="inquiry-modal-header-copy">
               <h2>
-                <span>Pharmacy Subscription Request</span>
+                <span>Subscription &amp; Payment Details</span>
                 {viewInquiry?.serverId ? <span>#{viewInquiry.serverId}</span> : null}
                 <span className={`inquiry-badge-status is-${String(viewInquiry?.status || 'pending').toLowerCase()}`}>
                   {viewInquiry?.status || 'Pending'}
@@ -743,23 +744,24 @@ export default function NotificationCenter({ role }) {
           ) : viewInquiry ? (
             <>
               <div className="inquiry-modal-body">
+                {inquiryError && <p className="notification-center-error" role="alert">{inquiryError}</p>}
                 {/* Plan Summary Banner */}
                 <div className="inquiry-plan-banner">
                   <div>
                     <span className="inquiry-badge-plan">Chosen Plan</span>
                     <h3 className="inquiry-plan-title" style={{ marginTop: 4 }}>
-                      {viewInquiry.planName || 'Starter Pharmacy'}
+                      {viewInquiry.planName || 'Plan not supplied by server'}
                     </h3>
                     <p className="inquiry-plan-sub">
-                      Branch limit: <strong>{viewInquiry.branchCount || '1'} {Number(viewInquiry.branchCount) > 1 ? 'Branches' : 'Branch / Location'}</strong>
+                      Requested branches: <strong>{viewInquiry.branchCount ?? 'Not supplied'}</strong>
                     </p>
                   </div>
                   <div>
                     <span className="inquiry-plan-price">
-                      ₹{Number(viewInquiry.billingFrequency === 'annual' || viewInquiry.billingCycle === 'yearly' ? (viewInquiry.yearlyPrice || 1199) : (viewInquiry.monthlyPrice || viewInquiry.price || 1499)).toLocaleString('en-IN')}
+                      {subscriptionMoney(viewInquiry.quotedAmount, viewInquiry.currency)}
                     </span>
                     <span className="inquiry-plan-cycle">
-                      {viewInquiry.billingFrequency === 'annual' || viewInquiry.billingCycle === 'yearly' ? '/month (Annual Billing)' : '/month (Monthly Billing)'}
+                      Quoted plan amount
                     </span>
                   </div>
                 </div>
@@ -806,10 +808,22 @@ export default function NotificationCenter({ role }) {
                   <div className="inquiry-field-box">
                     <div className="inquiry-field-label">Billing Cycle</div>
                     <div className="inquiry-field-value" style={{ textTransform: 'capitalize' }}>
-                      {viewInquiry.billingFrequency === 'annual' || viewInquiry.billingCycle === 'yearly' ? 'Annual (20% Savings)' : 'Monthly'}
+                      {viewInquiry.billingFrequency || 'Not supplied by server'}
                     </div>
                   </div>
                 </div>
+
+                <h3>Payment gateway details</h3>
+                <div className="inquiry-details-grid">
+                  {[
+                    ['Payment status', viewInquiry.paymentStatus || viewInquiry.status],
+                    ['Amount paid', subscriptionMoney(viewInquiry.paidAmount, viewInquiry.currency)],
+                    ['Gateway provider', viewInquiry.provider], ['Environment', viewInquiry.environment],
+                    ['Gateway order reference', viewInquiry.orderId], ['Gateway payment reference', viewInquiry.paymentId],
+                    ['Payment method', viewInquiry.paymentMethod], ['Paid at', viewInquiry.paidAt ? dateLabel(viewInquiry.paidAt) : ''],
+                  ].map(([label, value]) => <div className="inquiry-field-box" key={label}><div className="inquiry-field-label">{label}</div><div className="inquiry-field-value" translate="no">{value || 'Not supplied by server'}</div></div>)}
+                </div>
+                <p>Quoted plan amounts are separate from captured payments. Gateway details must be supplied by the backend.</p>
 
                 {/* User Message / Special Requirements Note */}
                 <div className="inquiry-message-callout">
@@ -827,7 +841,7 @@ export default function NotificationCenter({ role }) {
 
               <footer className="inquiry-modal-footer">
                 <div className="inquiry-modal-footer-left">
-                  {String(viewInquiry.status).toLowerCase() !== 'approved' ? (
+                  {viewInquiry.serverId && String(viewInquiry.status).toLowerCase() === 'pending' ? (
                     <button
                       type="button"
                       className="inquiry-action-approve"
@@ -841,7 +855,7 @@ export default function NotificationCenter({ role }) {
                     </button>
                   ) : null}
 
-                  {String(viewInquiry.status).toLowerCase() !== 'rejected' ? (
+                  {viewInquiry.serverId && String(viewInquiry.status).toLowerCase() === 'pending' ? (
                     <button
                       type="button"
                       className="inquiry-action-reject"

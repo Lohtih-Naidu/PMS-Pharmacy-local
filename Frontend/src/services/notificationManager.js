@@ -128,7 +128,7 @@ export async function fetchNotificationCount(role, { force = false, signal } = {
       const body = notificationBody(response)
       // For superAdmin read counts.unread; for pharmacyAdmin/pharmacist read unreadCount
       const rawCount = targetRole === 'superAdmin'
-        ? (body?.counts?.unread ?? body?.counts?.Unread ?? response?.counts?.unread ?? response?.counts?.Unread ?? body?.unreadCount ?? response?.unreadCount ?? body?.total ?? response?.total ?? 0)
+        ? (body?.counts?.unread ?? body?.counts?.Unread ?? body?.Counts?.Unread ?? body?.Counts?.unread ?? response?.counts?.unread ?? response?.counts?.Unread ?? response?.Counts?.Unread ?? body?.unreadCount ?? body?.UnreadCount ?? response?.unreadCount ?? response?.UnreadCount ?? 0)
         : (body?.unreadCount ?? body?.data?.unreadCount ?? body?.count ?? response?.unreadCount ?? 0)
       const count = Number.isFinite(Number(rawCount)) ? Math.max(0, Math.floor(Number(rawCount))) : 0
 

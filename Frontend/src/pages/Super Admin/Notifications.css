@@ -121,3 +121,18 @@
   .notifications-page .notifications-heading { align-items: flex-start; }
   .notifications-heading-actions { justify-content: flex-start; }
 }
+
+.subscription-payment-records { margin: 24px 0; padding: 20px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 14px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); min-width: 0; }
+.subscription-payment-records header, .subscription-payment-records nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.subscription-payment-records h2, .subscription-payment-records h3 { margin: 0 0 8px; }
+.subscription-payment-records p { color: var(--pms-muted, #5e7983); line-height: 1.5; }
+.subscription-payment-records [role="alert"] { color: #b91c1c; }
+.subscription-payment-records button { padding: 8px 12px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 8px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); cursor: pointer; }
+.subscription-payment-records button:disabled { opacity: .55; cursor: default; }
+.subscription-payment-table { overflow-x: auto; margin: 16px 0; }
+.subscription-payment-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.subscription-payment-table th, .subscription-payment-table td { padding: 12px; border-bottom: 1px solid var(--pms-border, #c5ebe7); vertical-align: top; }
+.subscription-payment-details { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--pms-border, #c5ebe7); }
+.subscription-payment-details dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px; }
+.subscription-payment-details dt { font-size: 13px; color: var(--pms-muted, #5e7983); }
+.subscription-payment-details dd { margin: 4px 0 0; overflow-wrap: anywhere; }

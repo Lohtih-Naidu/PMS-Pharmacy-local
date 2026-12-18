@@ -77,6 +77,7 @@ const SuperAdminProfile = lazyWithRetry(() => import('./pages/Super Admin/SuperA
 const AdminDashboard = lazyWithRetry(() => import('./pages/Admin/AdminDashboard'))
 const AdminUsers = lazyWithRetry(() => import('./pages/Admin/Users'))
 const AdminRolesPermissions = lazyWithRetry(() => import('./pages/Admin/RolesPermissions'))
+const MobilePrescriptionCapture = lazyWithRetry(() => import('./pages/Pharmacist/MobilePrescriptionCapture'))
 const AdminMedicines = lazyWithRetry(() => import('./pages/Admin/Medicines'))
 const AdminPharmacies = lazyWithRetry(() => import('./pages/Admin/Pharmacies'))
 const AdminBranches = lazyWithRetry(() => import('./pages/Admin/Branches'))
@@ -204,6 +205,7 @@ function App() {
             <Route path="/subscribe" element={<Navigate to="/plan-inquiry" replace />} />
             <Route path="/contact" element={<Navigate to="/plan-inquiry" replace />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/mobile/prescription-capture" element={<MobilePrescriptionCapture />} />
             <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
             <Route path="/superadmin" element={<Navigate to="/super-admin/dashboard" replace />} />
             <Route path="/superadmin/dashboard" element={<SuperAdminProtectedRoute><SuperAdminDashboard /></SuperAdminProtectedRoute>} />

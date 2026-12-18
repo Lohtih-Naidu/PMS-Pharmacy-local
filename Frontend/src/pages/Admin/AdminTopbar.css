@@ -4,7 +4,7 @@
    ========================================================================== */
 
 .branch-admin-main {
-  width: 100%;
+  width: auto;
   min-width: 0;
   height: 100vh;
   overflow-y: auto;

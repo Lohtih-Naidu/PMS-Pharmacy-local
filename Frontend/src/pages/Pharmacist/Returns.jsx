@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FiPlus, FiRefreshCw, FiRotateCcw, FiTrash2 } from 'react-icons/fi'
-import { getPatientCompleteHistory, pharmacistReturnsApi } from '../../config/api'
+import { getPatientCompleteHistory, getBill, pharmacistReturnsApi } from '../../config/api'
 import PharmacistLayout from './PharmacistLayout'
 import { useToast } from '../../components/ToastProvider'
 import { confirmAction } from '../../components/confirmAction'
@@ -109,7 +109,7 @@ export default function Returns() {
     }
   }, [])
 
-  const medicines = medicineOptions(inventory)
+  const medicines = medicineOptions(inventory).filter((medicine) => medicine.returnableQuantity == null || medicine.returnableQuantity > 0)
   const visibleLinePage = Math.min(linePage, Math.max(0, Math.ceil(lines.length / 3) - 1))
   const filteredHistory = history.filter((row) =>
     [row.patientName, row.patientPhone, row.medicineName, row.medicine?.name, row.billId, row.returnId, row.id].some((value) =>
@@ -315,14 +315,37 @@ export default function Returns() {
     const controller = new AbortController()
     lookupAbortRef.current = controller
 
-    setBillStatus((current) => ({ ...current, checking: true, error: '' }))
+    if (String(billStatus.bill?.billId ?? billStatus.bill?.id ?? '') !== String(billNum)) {
+      changeLines([newReturnLine(conditions[0]?.value)])
+      setMedicineSearch({})
+      setBatches({})
+      setInventory([])
+    }
+    setBillStatus((current) => ({ ...current, checking: true, verified: false, error: '' }))
     setInventoryError('')
 
     try {
-      const response = await pharmacistReturnsApi.billItems(billNum, { signal: controller.signal })
+      const [response, detailsResponse] = await Promise.all([
+        pharmacistReturnsApi.billItems(billNum, { signal: controller.signal }),
+        getBill(billNum, { signal: controller.signal }).catch(() => null),
+      ])
+      if (controller.signal.aborted) return
+      const details = detailsResponse?.data?.bill || detailsResponse?.data || detailsResponse?.bill || detailsResponse || {}
+      const detailLines = returnList(details)
+      const grandTotal = Number(details.grandTotal ?? details.GrandTotal)
+      const paid = Number(details.paidAmount ?? details.PaidAmount)
+      const priceTotal = detailLines.reduce((sum, line) => sum + Number(line.total ?? line.Total ?? 0), 0)
+      const paidRatio = Number.isFinite(paid) && Number.isFinite(grandTotal) && grandTotal > 0 ? Math.min(1, Math.max(0, paid / grandTotal)) : 1
+      const discountRatio = Number.isFinite(grandTotal) && priceTotal > 0 ? Math.min(1, Math.max(0, grandTotal / priceTotal)) : 1
 
       const billData = response?.data ?? response
-      const items = returnList(billData)
+      const items = returnList(billData).map((item) => {
+        const matching = detailLines.filter((line) => String(medicineIdentity(line)) === String(medicineIdentity(item)))
+        const quantity = matching.reduce((sum, line) => sum + Number(line.quantity ?? line.Quantity ?? 0), 0)
+        const hasTotals = matching.length > 0 && matching.every((line) => line.total != null || line.Total != null)
+        const total = matching.reduce((sum, line) => sum + Number(line.total ?? line.Total ?? 0), 0)
+        return { ...item, refundUnitAmount: hasTotals && quantity > 0 ? Math.round(total / quantity * discountRatio * paidRatio * 100) / 100 : null }
+      })
       const pName =
         billData?.patientName ||
         billData?.patient?.name ||
@@ -354,31 +377,35 @@ export default function Returns() {
 
       // Group batches by medicine ID
       const batchMap = {}
-      for (const item of items) {
-        const rawMedId = medicineIdentity(item)
-        if (rawMedId == null || rawMedId === '') continue
-        const mId = String(rawMedId)
-        if (!batchMap[mId]) batchMap[mId] = []
-        const retQty =
-          item.returnableQuantity ??
-          item.remainingReturnableQuantity ??
-          item.eligibleQuantity ??
-          item.availableReturnQuantity ??
-          item.maxReturnableQuantity ??
-          (item.soldQuantity != null && item.returnedQuantity != null
-            ? Math.max(0, Number(item.soldQuantity) - Number(item.returnedQuantity))
-            : (item.dispensedQuantity != null && item.returnedQuantity != null
-              ? Math.max(0, Number(item.dispensedQuantity) - Number(item.returnedQuantity))
-              : item.quantity))
-        const batchNum = String(item.originalBatch || item.batchNumber || item.batchNo || item.batch?.batchNumber || '').trim()
-        batchMap[mId].push({
-          ...item,
-          batchId: item.batchId ?? item.id ?? '',
-          batchNumber: batchNum,
-          originalBatch: batchNum,
-          returnableQuantity: retQty != null && Number.isFinite(Number(retQty)) ? Number(retQty) : null,
-          expiryDate: item.expiryDate || item.expiry || '',
-        })
+      for (const original of items) {
+        const options = original.originalBatchOptions || original.OriginalBatchOptions
+        const expanded = Array.isArray(options) && options.length ? options.map((option) => ({ ...original, ...option, batchId: option.batchId ?? option.id ?? option.Id, batchNumber: option.batchNumber ?? option.BatchNumber, expiryDate: option.expiryDate ?? option.ExpiryDate ?? original.expiryDate, returnableQuantity: option.returnableQuantity ?? option.ReturnableQuantity ?? original.returnableQuantity ?? original.ReturnableQuantity })) : [original]
+        for (const item of expanded) {
+          const rawMedId = medicineIdentity(item)
+          if (rawMedId == null || rawMedId === '') continue
+          const mId = String(rawMedId)
+          if (!batchMap[mId]) batchMap[mId] = []
+          const retQty =
+            item.returnableQuantity ?? item.ReturnableQuantity ??
+            item.remainingReturnableQuantity ??
+            item.eligibleQuantity ??
+            item.availableReturnQuantity ??
+            item.maxReturnableQuantity ??
+            (item.soldQuantity != null && item.returnedQuantity != null
+              ? Math.max(0, Number(item.soldQuantity) - Number(item.returnedQuantity))
+              : (item.dispensedQuantity != null && item.returnedQuantity != null
+                ? Math.max(0, Number(item.dispensedQuantity) - Number(item.returnedQuantity))
+                : item.quantity))
+          const batchNum = String(item.originalBatch || item.batchNumber || item.batchNo || item.batch?.batchNumber || '').trim()
+          batchMap[mId].push({
+            ...item,
+            batchId: item.batchId ?? item.id ?? '',
+            batchNumber: batchNum,
+            originalBatch: batchNum,
+            returnableQuantity: retQty != null && Number.isFinite(Number(retQty)) ? Number(retQty) : null,
+            expiryDate: item.expiryDate || item.expiry || '',
+          })
+        }
       }
 
       const prevBillKey = String(billStatus?.bill?.billId ?? billStatus?.bill?.id ?? '')
@@ -490,7 +517,7 @@ export default function Returns() {
         patientName: extracted.patient?.name || '',
       }))
 
-      if (autoFillBill && !String(form.billId || '').trim() && extracted.bills.length === 1) {
+      if (autoFillBill && extracted.bills.length === 1) {
         const matchedBillId = extracted.bills[0].billId
         setForm((prev) => ({
           ...prev,
@@ -531,6 +558,7 @@ export default function Returns() {
       originalBatch: firstBatch?.batchNumber ?? '',
       expiryDate: firstBatch?.expiryDate ?? '',
       returnableQuantity: firstBatch?.returnableQuantity ?? null,
+      refundUnitAmount: firstBatch?.refundUnitAmount ?? medicines.find((m) => m.id === medIdStr)?.refundUnitAmount ?? null,
       error: '',
     })
   }
@@ -544,6 +572,7 @@ export default function Returns() {
       batchId: match?.batchId ?? match?.id ?? '',
       expiryDate: match?.expiryDate ?? match?.expiry ?? '',
       returnableQuantity: match?.returnableQuantity ?? null,
+      refundUnitAmount: match?.refundUnitAmount ?? null,
       error: '',
     })
   }
@@ -551,6 +580,7 @@ export default function Returns() {
   async function submit(event) {
     event.preventDefault()
     if (working.current) return
+    if (billStatus.checking || !billStatus.verified || phoneLookup.checking) { setError('Select and verify a patient purchase bill first.'); return }
     setError('')
     setNotice('')
 
@@ -748,7 +778,13 @@ export default function Returns() {
                     }}
                     onChange={(event) => {
                       const digits = event.target.value.replace(/\D/g, '').slice(0, 10)
-                      setForm((current) => ({ ...current, patientPhone: digits }))
+                      lookupAbortRef.current?.abort()
+                      setForm((current) => ({ ...current, patientPhone: digits, patientName: '', billId: '' }))
+                      setBillStatus({ checking: false, verified: false, error: '', patientName: '', patientPhone: '', bill: null })
+                      setInventory([])
+                      setBatches({})
+                      setMedicineSearch({})
+                      changeLines([newReturnLine(conditions[0]?.value)])
                       if (digits.length === 10) {
                         handlePhoneLookup(digits)
                       } else {
@@ -764,28 +800,20 @@ export default function Returns() {
                   />
                 </label>
                 <label>
-                  Original Bill ID
-                  <input
-                    value={form.billId}
-                    disabled={lines.some((row) => row.returnId)}
-                    onBlur={(event) => handleBillLookup(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        handleBillLookup(form.billId)
-                      }
-                    }}
-                    onChange={(event) => {
-                      const val = event.target.value
-                      setForm((current) => ({ ...current, billId: val }))
-                      if (!val.trim()) {
-                        setBillStatus({ checking: false, verified: false, error: '', patientName: '', patientPhone: '', bill: null })
-                        setInventory([])
-                        setBatches({})
-                      }
-                    }}
-                    placeholder="Enter the bill ID from Bills"
-                  />
+                  Purchase Bill
+                  <select value={form.billId} disabled={lines.some((row) => row.returnId) || phoneLookup.checking} onChange={(event) => {
+                    const billId = event.target.value
+                    lookupAbortRef.current?.abort()
+                    changeLines([newReturnLine(conditions[0]?.value)])
+                    setMedicineSearch({})
+                    setInventory([])
+                    setBatches({})
+                    setForm((current) => ({ ...current, billId }))
+                    handleBillLookup(billId)
+                  }}>
+                    <option value="">Select a patient purchase bill</option>
+                    {phoneLookup.bills.map((bill) => <option key={bill.billId} value={bill.billId}>Bill #{bill.billId} {bill.createdAt}</option>)}
+                  </select>
                   {billStatus.checking ? (
                     <small className="pr-hint">Verifying bill with branch records...</small>
                   ) : billStatus.error ? (
@@ -873,7 +901,7 @@ export default function Returns() {
                         </div>
                       ) : (
                         <small className="pr-hint" style={{ margin: 0 }}>
-                          No bills matched automatically. Enter Original Bill ID to load medicines eligible for return.
+                          No purchase bills were found for this patient. Check the phone number.
                         </small>
                       )}
                     </>
@@ -899,7 +927,7 @@ export default function Returns() {
                 <p className="pr-empty">
                   {form.billId && billStatus.verified
                     ? 'No eligible medicines found for this bill.'
-                    : 'Enter a valid Original Bill ID to load medicines eligible for return.'}
+                    : 'Search by patient phone and select a purchase bill to load eligible medicines.'}
                 </p>
               ) : null}
 
@@ -910,6 +938,7 @@ export default function Returns() {
                       <th>Medicine Name *</th>
                       <th>Original Batch *</th>
                       <th>Returning Quantity *</th>
+                      <th>Refund Amount (estimate)</th>
                       <th>Condition</th>
                       <th>Action</th>
                     </tr>
@@ -926,7 +955,6 @@ export default function Returns() {
                               aria-label={`Medicine ${index + 1}`}
                               required
                               autoComplete="off"
-                              list={`return-medicines-${row.key}`}
                               placeholder="Search medicine by name..."
                               disabled={Boolean(row.returnId)}
                               value={
@@ -940,17 +968,7 @@ export default function Returns() {
                                 if ((match?.id || '') !== row.medicineId) selectMedicine(row.key, match?.id || '')
                               }}
                             />
-                            <datalist id={`return-medicines-${row.key}`}>
-                              {medicines
-                                .filter((medicine) =>
-                                  returnMedicineLabel(medicine)
-                                    .toLocaleLowerCase()
-                                    .includes((medicineSearch[row.key] || '').trim().toLocaleLowerCase())
-                                )
-                                .map((medicine) => (
-                                  <option key={medicine.id} value={returnMedicineLabel(medicine)} translate="no" />
-                                ))}
-                            </datalist>
+                            {!row.returnId && medicineSearch[row.key] && <div role="listbox" aria-label="Eligible medicines">{medicines.filter((medicine) => returnMedicineLabel(medicine).toLowerCase().includes((medicineSearch[row.key] || '').toLowerCase())).slice(0, 8).map((medicine) => <button type="button" role="option" aria-selected={row.medicineId === medicine.id} key={medicine.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { selectMedicine(row.key, medicine.id); setMedicineSearch((current) => ({ ...current, [row.key]: returnMedicineLabel(medicine) })) }}>{returnMedicineLabel(medicine)}{medicine.returnableQuantity != null ? ` ? Returnable: ${medicine.returnableQuantity}` : ''}</button>)}</div>}
                             {row.error ? <small className="pr-error">{row.error}</small> : null}
                           </td>
                           <td>
@@ -969,7 +987,8 @@ export default function Returns() {
                                     value={batch.batchNumber ?? batch.batchNo}
                                     translate="no"
                                   >
-                                    {batch.batchNumber ?? batch.batchNo}
+                                    {batch.label ?? batch.batchLabel ?? batch.batchNumber ?? batch.batchNo}
+                                    {batch.expiryDate ? ` (Expiry: ${String(batch.expiryDate).slice(0, 10)})` : ''}
                                     {batch.returnableQuantity != null ? ` (Available: ${batch.returnableQuantity})` : ''}
                                   </option>
                                 ))}
@@ -1014,6 +1033,7 @@ export default function Returns() {
                               <small className="pr-hint">Max: {row.returnableQuantity}</small>
                             ) : null}
                           </td>
+                          <td>{row.refundUnitAmount == null ? 'Unavailable' : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Math.round(row.refundUnitAmount * Number(row.quantity || 0) * 100) / 100)}</td>
                           <td>
                             <select
                               aria-label={`Condition ${index + 1}`}
@@ -1069,6 +1089,7 @@ export default function Returns() {
                 </nav>
               ) : null}
 
+              <p role="status">Estimated refund: {lines.some((row) => row.medicineId && row.refundUnitAmount == null) ? 'Unavailable for some items' : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(lines.reduce((sum, row) => sum + Math.round(Number(row.refundUnitAmount || 0) * Number(row.quantity || 0) * 100), 0) / 100)}. The backend validates eligibility and approves the final refund.</p>
               <div className="pr-bottom">
                 <label>
                   Notes
@@ -1099,7 +1120,7 @@ export default function Returns() {
               <button
                 className="pr-primary"
                 type="submit"
-                disabled={busy || optionsLoading || completed || Boolean(inventoryError)}
+                disabled={busy || optionsLoading || completed || billStatus.checking || !billStatus.verified || phoneLookup.checking || Boolean(inventoryError)}
               >
                 {busy
                   ? 'Processing return...'

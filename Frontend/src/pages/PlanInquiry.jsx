@@ -32,6 +32,11 @@ function loadCashfreeSdk() {
     script.addEventListener('load', () => window.Cashfree ? resolve(window.Cashfree) : reject(new Error('Cashfree checkout could not be initialized.')), { once: true })
     script.addEventListener('error', () => reject(new Error('Unable to load secure Cashfree checkout. Please try again.')), { once: true })
   })
+  cashfreeSdkPromise = cashfreeSdkPromise.catch((error) => {
+    cashfreeSdkPromise = undefined
+    document.querySelector('script[data-cashfree-sdk]')?.remove()
+    throw error
+  })
   return cashfreeSdkPromise
 }
 
@@ -47,7 +52,7 @@ export default function PlanInquiry() {
   const [searchParams] = useSearchParams()
   const { showToast } = useToast()
   const [plans, setPlans] = useState(() => getSubscriptionPlans().filter((p) => p.active !== false && p.active !== 'false'))
-  const [loadingPlans, setLoadingPlans] = useState(false)
+  const [loadingPlans, setLoadingPlans] = useState(true)
   const [planLoadError, setPlanLoadError] = useState('')
 
   const urlPlan = searchParams.get('plan') || ''
@@ -59,6 +64,9 @@ export default function PlanInquiry() {
   const [selectedPlanId, setSelectedPlanId] = useState(urlPlan)
   const [billingCycle, setBillingCycle] = useState(initialCycle)
   const [submitting, setSubmitting] = useState(false)
+  const [checkoutError, setCheckoutError] = useState('')
+  const checkoutInProgress = useRef(false)
+  const checkoutAttempt = useRef(null)
   const [verifyingPayment, setVerifyingPayment] = useState(false)
   const [verifiedCheckout, setVerifiedCheckout] = useState(null)
   const [submittedData, setSubmittedData] = useState(null)
@@ -99,14 +107,15 @@ export default function PlanInquiry() {
     try {
       setLoadingPlans(true)
       setPlanLoadError('')
-      const list = await (fetchSubscriptionPlansFromServer ? fetchSubscriptionPlansFromServer() : fetchSubscriptionPlans())
+      const list = await fetchSubscriptionPlans({ maxRetries: 0, cache: 'no-store' })
       const activeList = Array.isArray(list) ? list.filter((p) => p.active !== false && p.active !== 'false') : []
+      setPlans(activeList)
+      if (!activeList.length) setPlanLoadError('No published subscription plans are available.')
       if (activeList.length > 0) {
-        setPlans(activeList)
         setSelectedPlanId((prev) => {
-          if (prev && activeList.some((p) => p.id === prev)) return prev
+          if (prev && activeList.some((p) => String(p.id) === String(prev))) return prev
           const fromUrl = searchParams.get('plan')
-          if (fromUrl && activeList.some((p) => p.id === fromUrl)) return fromUrl
+          if (fromUrl && activeList.some((p) => String(p.id) === String(fromUrl))) return fromUrl
           return activeList[0]?.id || ''
         })
       }
@@ -140,7 +149,7 @@ export default function PlanInquiry() {
   const allPlans = plans
 
   useEffect(() => {
-    if (allPlans.length > 0 && !allPlans.some((p) => p.id === selectedPlanId)) {
+    if (allPlans.length > 0 && !allPlans.some((p) => String(p.id) === String(selectedPlanId))) {
       setSelectedPlanId(allPlans[0].id)
     }
   }, [allPlans, selectedPlanId])
@@ -157,7 +166,7 @@ export default function PlanInquiry() {
 
   // Keep selected plan object in sync
   const currentPlan = useMemo(() => {
-    return allPlans.find((p) => p.id === selectedPlanId) || allPlans[0] || {
+    return allPlans.find((p) => String(p.id) === String(selectedPlanId)) || allPlans[0] || {
       id: selectedPlanId || 'starter',
       name: 'Subscription Plan',
       monthlyPrice: null,
@@ -192,10 +201,14 @@ export default function PlanInquiry() {
     return true
   }
 
-  async function handleSubmit(e) {
+  async function handleSubmit(e, plan = currentPlan) {
     e.preventDefault()
+    if (checkoutInProgress.current || (!isDemoMode && (loadingPlans || planLoadError || !allPlans.length || (billingCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice) == null))) return
+    const nativeForm = e.currentTarget?.form || e.currentTarget
+    if (nativeForm?.reportValidity && !nativeForm.reportValidity()) return
     if (!validateForm()) return
-
+    checkoutInProgress.current = true
+    setCheckoutError('')
     setSubmitting(true)
     try {
       if (isDemoMode) {
@@ -236,6 +249,7 @@ export default function PlanInquiry() {
         pharmacyName: form.pharmacyName.trim(),
         email: form.email.trim(),
         phone: form.phone.trim(),
+        message: form.message.trim(),
         city: form.city.trim() || null,
         branchCount: parsedBranchCount,
         planId: Number(currentPlan.id) || currentPlan.id,
@@ -245,24 +259,57 @@ export default function PlanInquiry() {
         returnUrl: `${window.location.origin}/plan-inquiry`,
         idempotencyKey: checkoutIdempotencyRef.current.key,
       }
-      const response = await createPublicSubscriptionCheckout(payload)
-      const checkout = responseData(response)
+      // Keep one key for an unchanged attempt, including uncertain API failures.
+      // The backend must persist/reconcile it; this ref only lasts on this page.
+      const fingerprint = JSON.stringify(payload)
+      if (checkoutAttempt.current?.fingerprint !== fingerprint) {
+        checkoutAttempt.current = {
+          fingerprint,
+          idempotencyKey: window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          checkout: null,
+        }
+      }
+      const attempt = checkoutAttempt.current
+      const checkout = attempt.checkout || responseData(await createPublicSubscriptionCheckout({
+        ...payload,
+        idempotencyKey: attempt.idempotencyKey,
+      }, { maxRetries: 0 }))
       const orderId = checkout.orderId || checkout.order_id
       const paymentSessionId = checkout.paymentSessionId || checkout.payment_session_id
       const paymentUrl = checkout.paymentUrl || checkout.checkoutUrl || checkout.redirectUrl
       const returnToken = checkout.returnToken || checkout.verificationToken
       if (!orderId || !returnToken || (!paymentSessionId && !paymentUrl)) throw new Error('The server did not return the required secure checkout details.')
+      attempt.checkout = checkout
       sessionStorage.setItem(CHECKOUT_CONTEXT_KEY, JSON.stringify({ orderId, returnToken, email: form.email.trim() }))
       if (paymentSessionId) {
-        const Cashfree = await loadCashfreeSdk()
-        const cashfree = Cashfree({ mode: String(checkout.environment || 'sandbox').toLowerCase() === 'production' ? 'production' : 'sandbox' })
-        await cashfree.checkout({ paymentSessionId, redirectTarget: '_self' })
+        try {
+          const Cashfree = await loadCashfreeSdk()
+          const cashfree = Cashfree({ mode: String(checkout.environment || 'sandbox').toLowerCase() === 'production' ? 'production' : 'sandbox' })
+          const result = await cashfree.checkout({ paymentSessionId, redirectTarget: '_self' })
+          if (result?.error) throw new Error(result.error.message || 'Secure checkout failed.')
+        } catch (error) {
+          if (paymentUrl) window.location.assign(paymentUrl)
+          else throw error
+        }
       } else {
         window.location.assign(paymentUrl)
       }
     } catch (err) {
-      showToast(err.message || 'Unable to start secure checkout. Please try again.', 'error')
+      const returnedMessage = err?.message || ''
+      const code = String(err?.data?.code || err?.data?.errorCode || '').toUpperCase()
+      const configurationMissing = /Online subscription payments are not configured|Platform Cashfree credentials are not configured/i.test(returnedMessage) || code === 'SUBSCRIPTION_GATEWAY_NOT_CONFIGURED'
+      const orderFailed = /Could not initiate Cashfree checkout|Unable to resume Cashfree checkout|Cashfree did not return a payment session/i.test(returnedMessage) || ['SUBSCRIPTION_ORDER_CREATION_FAILED', 'SUBSCRIPTION_GATEWAY_UNAVAILABLE', 'SUBSCRIPTION_GATEWAY_REJECTED'].includes(code)
+      let message = !isDemoMode && configurationMissing
+        ? 'Online payment is currently unavailable. The server could not find the subscription payment configuration. Please contact support or try again after the platform administrator checks the gateway settings. Your payment has not been started.'
+        : !isDemoMode && orderFailed
+        ? 'The server could not prepare secure checkout with Cashfree. Your details have been kept. Please retry. If this continues, contact support so the platform administrator can check the payment gateway. Payment status has not been confirmed.'
+        : returnedMessage || 'Unable to start secure checkout. Please try again.'
+      const reference = err?.data?.correlationId || err?.data?.requestId || err?.data?.traceId
+      if (typeof reference === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(reference)) message += ` Support reference: ${reference}`
+      setCheckoutError(message)
+      showToast(message, 'error')
     } finally {
+      checkoutInProgress.current = false
       setSubmitting(false)
     }
   }
@@ -420,6 +467,7 @@ export default function PlanInquiry() {
                   </div>
                 )}
 
+                {checkoutError && <div className="plan-inquiry-checkout-error" role="alert"><strong>Could not open secure checkout</strong><p>{checkoutError}</p></div>}
                 <form className="plan-inquiry-form" onSubmit={handleSubmit}>
                   {/* Plan & Cycle Selection */}
                   <div className="plan-inquiry-row">
@@ -430,7 +478,12 @@ export default function PlanInquiry() {
                       <select
                         id="inquiry-plan"
                         value={selectedPlanId}
-                        onChange={(e) => setSelectedPlanId(e.target.value)}
+                        disabled={loadingPlans || submitting}
+                        onChange={(e) => {
+                          const plan = allPlans.find((p) => String(p.id) === e.target.value)
+                          setSelectedPlanId(e.target.value)
+                          if (!isDemoMode && plan && e.currentTarget.form.reportValidity()) handleSubmit(e, plan)
+                        }}
                         required
                       >
                         {allPlans.map((p) => {
@@ -576,7 +629,7 @@ export default function PlanInquiry() {
                       <button
                         type="submit"
                         className="plan-inquiry-submit-btn"
-                        disabled={submitting || (!isDemoMode && price == null)}
+                        disabled={submitting || (!isDemoMode && (loadingPlans || Boolean(planLoadError) || !allPlans.length || price == null))}
                       >
                         {submitting
                           ? (isDemoMode ? 'Sending Request...' : 'Opening Cashfree...')

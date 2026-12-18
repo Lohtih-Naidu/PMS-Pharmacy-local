@@ -296,8 +296,15 @@ function SystemSettings() {
         setPlatformBankConfigured(Boolean(bank.configured))
         setPlatformBankMaskedAccount(bank.maskedAccountNumber || platformBankMaskedAccount)
         setPlatformBankDetails((current) => ({ ...current, accountNumber: '' }))
-        setFeedback('Platform Cashfree and settlement bank settings saved securely.')
-        showToast('Platform payment settings saved.', 'success')
+        const configured = profile.credentialsConfigured === true
+        const message = configured
+          ? 'Payment settings saved. Use Verify Cashfree Credentials to check the saved merchant credentials. Public checkout must use the same platform configuration on the server.'
+          : 'The settings request completed, but the server did not confirm that Cashfree credentials are configured. Reload the settings and check the App ID and Secret Key before accepting payments.'
+        if (configured) setFeedback(message)
+        else setError(message)
+        showToast(configured
+          ? 'Payment settings saved. Credential verification is still required.'
+          : 'Cashfree configuration was not confirmed by the server.', configured ? 'success' : 'error')
       } catch (requestError) {
         const message = requestError?.message || 'Could not save platform Cashfree settings.'
         setError(message)

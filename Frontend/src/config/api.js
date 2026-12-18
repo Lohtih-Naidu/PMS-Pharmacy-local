@@ -1,3 +1,6 @@
+import { requestPolicy, readRequestSharing } from './requestPolicy.js'
+import { fetchInvoicePdf } from '../components/invoicePdfDownload.js'
+import { reportRows, csvReport, normalizeReportRow } from '../pages/reportData.js'
 let medicineCatalogReference = null
 let medicineCatalogPromise = null
 
@@ -647,19 +650,13 @@ async function request(path, options = {}) {
   const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData
   const isGetOrHead = !fetchOptions.method || fetchOptions.method === 'GET' || fetchOptions.method === 'HEAD'
   const tenantHeaders = publicRequest ? {} : pharmacyTenantHeaders(normalizedPath, authRole, tenantBranchId)
-  const canDedupeGet =
-    isGetOrHead &&
-    !signal &&
-    dedupe !== false &&
-    fetchOptions.cache !== 'no-store' &&
-    fetchOptions.cache !== 'reload' &&
-    !options.__retriedTenant &&
-    !options.__retriedAuth &&
-    !validateResponse
+  const sharing = readRequestSharing({ ...options, dedupe })
+  const policy = requestPolicy(normalizedPath, options)
+  const canDedupeGet = isGetOrHead && sharing.dedupe
   const cacheKey = isGetOrHead
-    ? `${apiUrl(normalizedPath)}|${token || 'anon'}|${tenantHeaders['X-Pharmacy-Id'] || ''}|${tenantHeaders['X-Branch-Id'] || ''}`
+    ? `${fetchOptions.method || 'GET'}|${apiUrl(normalizedPath)}|${token || 'anon'}|${tenantHeaders['X-Pharmacy-Id'] || ''}|${tenantHeaders['X-Branch-Id'] || ''}|${JSON.stringify(customHeaders || {})}|${options.timeout || ''}`
     : ''
-  const ttlMs = canDedupeGet ? safeReadCacheTtlMs(normalizedPath) : 0
+  const ttlMs = canDedupeGet && sharing.cache ? safeReadCacheTtlMs(normalizedPath) : 0
   if (ttlMs > 0) {
     const cachedEntry = safeReadCache.get(cacheKey)
     if (cachedEntry && Date.now() - cachedEntry.timestamp < ttlMs) {
@@ -672,8 +669,7 @@ async function request(path, options = {}) {
 
   const execute = async () => {
     const controller = new AbortController()
-    const defaultTimeout = 60000
-  const timeoutMs = options.timeout || (isFormData ? 120000 : defaultTimeout);
+    const timeoutMs = options.timeout ?? (isFormData ? 120000 : policy.timeout)
   let didTimeout = false
   const timeout = setTimeout(() => {
     didTimeout = true
@@ -710,7 +706,7 @@ async function request(path, options = {}) {
     }
     if (error?.name === 'TypeError') {
       const currentRetries = options.__retries || 0
-      const maxRetries = options.maxRetries ?? (isGetOrHead ? 2 : 0)
+      const maxRetries = policy.maxRetries
       if (currentRetries < maxRetries && (!signal || !signal.aborted)) {
         await new Promise((resolve) => setTimeout(resolve, 800 * (currentRetries + 1)))
         if (!signal?.aborted) {
@@ -761,7 +757,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const isGatewayError = response.status === 502 || response.status === 503 || response.status === 504
     const currentRetries = options.__retries || 0
-    const maxRetries = options.maxRetries ?? (isGetOrHead ? 2 : 0)
+    const maxRetries = policy.maxRetries
     if (isGatewayError && currentRetries < maxRetries && (!signal || !signal.aborted)) {
       await new Promise((resolve) => setTimeout(resolve, 800 * (currentRetries + 1)))
       if (signal?.aborted) throw new Error('Request was cancelled')
@@ -904,7 +900,7 @@ async function request(path, options = {}) {
 
   if (canDedupeGet && cacheKey) {
     const promise = execute().finally(() => {
-      inFlightGetRequests.delete(cacheKey)
+      if (inFlightGetRequests.get(cacheKey) === promise) inFlightGetRequests.delete(cacheKey)
     })
     inFlightGetRequests.set(cacheKey, promise)
     return promise
@@ -1486,9 +1482,9 @@ export function saveMedicineToCache(payload = {}, responseData = null) {
   writeMedicineCache(cache)
 }
 
-export function normalizeMedicineRecord(item) {
+export function normalizeMedicineRecord(item, cacheSnapshot) {
   if (!item || typeof item !== 'object') return item
-  const cache = readMedicineCache()
+  const cache = cacheSnapshot && typeof cacheSnapshot === 'object' && !Array.isArray(cacheSnapshot) ? cacheSnapshot : readMedicineCache()
   const cached = medicineCacheKeys(item).map((k) => cache[k]).find(Boolean) || {}
 
   const rawMedCode = item?.medicineCode || item?.MedicineCode || item?.code || item?.Code || cached?.medicineCode || cached?.code || ''
@@ -1711,19 +1707,21 @@ export function normalizeMedicineRecord(item) {
 }
 
 function normalizeMedicineResponse(response) {
-  if (Array.isArray(response)) return response.map(normalizeMedicineRecord)
+  const cache = readMedicineCache()
+  const normalize = item => normalizeMedicineRecord(item, cache)
+  if (Array.isArray(response)) return response.map(normalize)
   if (!response || typeof response !== 'object') return response
   const next = { ...response }
   if (Array.isArray(next.data)) {
-    next.data = next.data.map(normalizeMedicineRecord)
+    next.data = next.data.map(normalize)
   } else if (next.data && typeof next.data === 'object') {
     next.data = { ...next.data }
       ;['medicines', 'Medicines', 'items', 'Items', 'results', 'Results', 'records', 'Records'].forEach((k) => {
-        if (Array.isArray(next.data[k])) next.data[k] = next.data[k].map(normalizeMedicineRecord)
+        if (Array.isArray(next.data[k])) next.data[k] = next.data[k].map(normalize)
       })
   }
   ;['medicines', 'Medicines', 'items', 'Items', 'results', 'Results', 'records', 'Records'].forEach((k) => {
-    if (Array.isArray(next[k])) next[k] = next[k].map(normalizeMedicineRecord)
+    if (Array.isArray(next[k])) next[k] = next[k].map(normalize)
   })
   return next
 }
@@ -1963,8 +1961,9 @@ export async function listMedicines(params = {}, options = {}) {
 
   // When backend responds successfully (HTTP 200)
   if (backendResponded) {
+    const cacheSnapshot = readMedicineCache()
     const normalizedBackend = backendList.map(b => {
-      const norm = normalizeMedicineRecord(b)
+      const norm = normalizeMedicineRecord(b, cacheSnapshot)
       if (!norm.branchId && branchId) {
         norm.branchId = String(branchId)
         norm.BranchId = String(branchId)
@@ -2266,8 +2265,8 @@ export async function searchMedicines(params = {}) {
   })
 }
 
-export function listMedicineStrengths() {
-  return request('medicine/strengths')
+export function listMedicineStrengths(options = {}) {
+  return request('medicine/strengths', options)
 }
 
 
@@ -2369,6 +2368,7 @@ export function getMedicineImportStatus(importId) {
 export function downloadMedicineImportTemplate(format = 'xlsx') {
   const query = format ? '?format=' + encodeURIComponent(format) : ''
   return fetch(apiUrl('medicine-import/template' + query), {
+    cache: 'no-store',
     headers: {
       'ngrok-skip-browser-warning': 'true',
       ...(sessionStorage.getItem('pharmacyAdminToken') || localStorage.getItem('pharmacyAdminToken')
@@ -2848,7 +2848,7 @@ export const getInvoice = (billId, options = {}) => request(replacePathParams('p
 export const recordPayment = (payload, options = {}) => request('pharmacy/payment', { method: 'POST', body: JSON.stringify(apiPayload(payload)), ...options, authRole: resolvePharmacyRole(options) })
 export const getPendingPharmacyPrescriptions = (params = {}, options = {}) => request(`pharmacy/pending${queryString(params)}`, { cache: 'no-store', ...options, authRole: resolvePharmacyRole(options) })
 export const getPharmacyPrescription = (id, options = {}) => request(replacePathParams('pharmacy/prescriptions/{id}', { id }), { ...options, authRole: resolvePharmacyRole(options) })
-export const getDailySalesReport = (params = {}, options = {}) => request(`pharmacy/reports/daily-sales${queryString(params)}`, { ...options, authRole: resolvePharmacyRole(options) })
+export const getDailySalesReport = (params = {}, options = {}) => request(`pharmacy/reports/daily-sales${queryString(params)}`, { cache: 'no-store', ...options, authRole: resolvePharmacyRole(options) })
 
 export const listBills = (params = {}, options = {}) => request(`pharmacy/bills${queryString(params)}`, { ...options, authRole: resolvePharmacyRole(options) })
 export const getBill = (id, options = {}) => request(replacePathParams('pharmacy/bills/{id}', { id }), { ...options, authRole: resolvePharmacyRole(options) })
@@ -3182,16 +3182,16 @@ export function readLocalStockTransfers() {
 
 export function writeLocalStockTransfers() { }
 
-export const getPharmacyAlerts = (options = {}) => request('pharmacy/alerts', options)
-export const getPharmacyAuditLogs = (params = {}) => request(`pharmacy/audit-logs${queryString(params)}`)
+export const getPharmacyAlerts = (options = {}) => request('pharmacy/alerts', { cache: 'no-store', authRole: 'pharmacyAdmin', ...options })
+export const getPharmacyAuditLogs = (params = {}) => request(`pharmacy/audit-logs${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
 export const getPharmacyDashboard = () => request('pharmacy/dashboard')
-export const getPharmacyPayments = (params = {}, options = {}) => request(`pharmacy/payments${queryString(params)}`, options)
-export const getPharmacyExpiryReport = (params = {}) => request(`pharmacy/reports/expiry${queryString(params)}`)
-export const getPharmacyPurchasesReport = (params = {}) => request(`pharmacy/reports/purchases${queryString(params)}`)
-export const getPharmacySalesReport = (params = {}) => request(`pharmacy/reports/sales${queryString(params)}`)
-export const getPharmacyStockMovementReport = (params = {}) => request(`pharmacy/reports/stock-movement${queryString(params)}`)
-export const getPharmacyStockSummaryReport = () => request('pharmacy/reports/stock-summary')
-export const getPharmacyTopSellingReport = (params = {}) => request(`pharmacy/reports/top-selling${queryString(params)}`)
+export const getPharmacyPayments = (params = {}, options = {}) => request(`pharmacy/payments${queryString(params)}`, { cache: 'no-store', ...options, authRole: 'pharmacyAdmin' })
+export const getPharmacyExpiryReport = (params = {}) => request(`pharmacy/reports/expiry${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export const getPharmacyPurchasesReport = (params = {}) => request(`pharmacy/reports/purchases${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export const getPharmacySalesReport = (params = {}) => request(`pharmacy/reports/sales${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export const getPharmacyStockMovementReport = (params = {}) => request(`pharmacy/reports/stock-movement${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export const getPharmacyStockSummaryReport = () => request('pharmacy/reports/stock-summary', { cache: 'no-store', authRole: 'pharmacyAdmin' })
+export const getPharmacyTopSellingReport = (params = {}) => request(`pharmacy/reports/top-selling${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacyAdmin' })
 export const getPharmacyAdminDashboard = (params = {}, options = {}) => request(`pharmacy/dashboard${queryString(params)}`, { ...options, authRole: 'pharmacyAdmin' })
 export const getPharmacistDashboard = (options = {}) => request('pharmacist/dashboard', { cache: 'no-store', authRole: 'pharmacist', ...options })
 export const getPharmacistInventory = async (params = {}) => {
@@ -3221,7 +3221,7 @@ export const getPharmacistInventoryBatches = async (medicineId) => {
     throw err
   }
 }
-export const getPharmacistInventoryAlerts = (params = {}) => request(`pharmacist/inventory/alerts${queryString(params)}`, { authRole: 'pharmacist' })
+export const getPharmacistInventoryAlerts = (params = {}, options = {}) => request(`pharmacist/inventory/alerts${queryString(params)}`, { cache: 'no-store', ...options, authRole: 'pharmacist' })
 
 let assignmentStatusInFlight = null
 let lastAssignmentFetchTime = 0
@@ -3921,6 +3921,7 @@ export function cleanPharmacyAdminSettingsPayload(payload = {}) {
   const status = isActive ? 'Active' : 'Inactive'
 
   return {
+    billTemplate: payload.billTemplate ?? currentSettings.billTemplate ?? null,
     pharmacyName: name,
     name,
     branchLocation: branch,
@@ -4065,8 +4066,8 @@ export const getDispensingPatients = (params = {}, options = {}) =>
   request(`pharmacy/dispensing/patients${queryString(params)}`, { cache: 'no-store', authRole: 'pharmacist', ...options })
 export const getPatientCompleteHistory = (mobile, options = {}) =>
   request(`patients/complete-history${queryString({ mobile })}`, { cache: 'no-store', ...options, authRole: resolvePharmacyRole(options) })
-export const getDispensingMedicines = (params = {}) =>
-  request(`pharmacy/dispensing/medicines${queryString(params)}`, { authRole: 'pharmacist' })
+export const getDispensingMedicines = (params = {}, options = {}) =>
+  request(`pharmacy/dispensing/medicines${queryString(params)}`, { ...options, authRole: 'pharmacist' })
 export const createDispensingDraft = (payload) =>
   request('pharmacy/dispensing/drafts', { authRole: 'pharmacist', method: 'POST', body: JSON.stringify(apiPayload(payload)) })
 export const updateDispensingDraft = (id, payload) =>
@@ -4178,32 +4179,37 @@ export const exportGatewayExcel = (params = {}) =>
   request(`payments/gateway/export-excel${queryString(params)}`)
 export const simulateQrPayment = (billId, payload = {}) =>
   request(replacePathParams('payments/gateway/simulate-qr-payment/{billId}', { billId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
-export const downloadBillInvoicePdf = async (billId) => {
-  const token = authTokenFor('payments/bills')
-  const headers = {
-    'ngrok-skip-browser-warning': 'true',
-    ...(token ? { Authorization: 'Bearer ' + token } : {}),
-    ...pharmacyTenantHeaders('payments/bills'),
-  }
-  const response = await fetch(apiUrl(`payments/bills/${billId}/invoice-pdf`), { headers })
-  if (!response.ok) {
-    let msg = 'Failed to download invoice PDF'
-    try {
-      const errJson = await response.json()
-      if (errJson?.message) msg = errJson.message
-    } catch { }
-    throw new Error(msg)
-  }
-  const blob = await response.blob()
-  const url = window.URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `Invoice_Bill_${billId}.pdf`
-  document.body.appendChild(a)
-  a.click()
-  window.URL.revokeObjectURL(url)
-  document.body.removeChild(a)
-  return true
+export const downloadBillInvoicePdf = async (billId, options = {}) => {
+  const rawId = String(billId ?? '').trim()
+  if (!/^\d+$/.test(rawId) || Number(rawId) <= 0) throw new Error('A valid backend bill ID is required to download its PDF.')
+  const role = resolvePharmacyRole(options)
+  const path = replacePathParams('payments/bills/{billId}/invoice-pdf', { billId: rawId })
+  const token = authTokenFor(path, role)
+  if (!token) throw new Error('Sign in again to download this bill.')
+  const printWindow = options.openForPrint ? window.open('about:blank', '_blank') : null
+  if (options.openForPrint && !printWindow) throw new Error('Allow popups to open the bill PDF for printing, or use Download bill PDF.')
+  if (printWindow) printWindow.opener = null
+  try {
+    const blob = await fetchInvoicePdf(apiUrl(path), {
+      'ngrok-skip-browser-warning': 'true',
+      Authorization: 'Bearer ' + token,
+      ...pharmacyTenantHeaders(path, role),
+    })
+    const url = window.URL.createObjectURL(blob)
+    if (printWindow) {
+      printWindow.location.replace(url)
+      setTimeout(() => window.URL.revokeObjectURL(url), 300000)
+    } else {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'Invoice_Bill_' + rawId + '.pdf'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000)
+    }
+    return true
+  } catch (error) { printWindow?.close(); throw error }
 }
 
 // 6. Medicine Return APIs (Direct Functions)
@@ -4549,16 +4555,9 @@ export const getSuperAdminMedicines = async (params = {}, options = {}) => norma
 export const changeSuperAdminMedicineStatus = (id, payload, options = {}) => request(replacePathParams('pharmacy-super-admin/medicines/{id}/status', { id }), { authRole: 'superAdmin', method: 'PATCH', body: JSON.stringify(apiPayload(superAdminStatusPayload(payload))), ...options })
 export const getSuperAdminRevenueReport = async (params = {}, options = {}) => {
   const query = new URLSearchParams()
-  if (params.startDate) query.set('startDate', params.startDate.includes('T') ? params.startDate : `${params.startDate}T00:00:00`)
-  if (params.endDate) query.set('endDate', params.endDate.includes('T') ? params.endDate : `${params.endDate}T23:59:59`)
-  if (params.pharmacyId) query.set('pharmacyId', params.pharmacyId)
-  else if (params.branchId) query.set('pharmacyId', params.branchId)
-
-  const qs = query.toString() ? `?${query.toString()}` : ''
-
-  const response = await request(`pharmacy-super-admin/reports/revenue${qs}`, {
-    authRole: 'superAdmin',
-    ...options,
+  for (const key of ['startDate', 'endDate', 'pharmacyId']) if (params[key]) query.set(key, params[key])
+  const response = await request('pharmacy-super-admin/reports/revenue' + (query.size ? '?' + query.toString() : ''), {
+    authRole: 'superAdmin', cache: 'no-store', ...options,
   })
 
   const unwrapRecords = (res) => {
@@ -4576,8 +4575,8 @@ export const getSuperAdminRevenueReport = async (params = {}, options = {}) => {
     return []
   }
 
-  const records = unwrapRecords(response)
-  return { success: true, data: records, items: records }
+  const records = unwrapRecords(response).map(normalizeReportRow)
+  return { ...response, success: true, data: records, items: records }
 }
 
 export const exportSuperAdminRevenueExcel = async (paramsOrRecords = {}) => {
@@ -4592,32 +4591,13 @@ export const exportSuperAdminRevenueExcel = async (paramsOrRecords = {}) => {
     const report = await getSuperAdminRevenueReport(paramsOrRecords)
     items = Array.isArray(report?.data) ? report.data : (Array.isArray(report?.items) ? report.items : (Array.isArray(report) ? report : []))
   }
-  const headers = ['S.No', 'Admin', 'Branch', 'Purchases', 'Sales', 'Prescriptions', 'GST', 'Total Revenue', 'Performance (%)', 'Status']
-  const rows = items.map((r, i) => [
-    i + 1,
-    `"${(r.admin || r.adminName || '').replace(/"/g, '""')}"`,
-    `"${(r.branch || r.branchName || r.pharmacyName || '').replace(/"/g, '""')}"`,
-    r.purchases || 0,
-    r.sales || 0,
-    r.prescriptions || 0,
-    r.gst || 0,
-    r.revenue || r.totalRevenue || 0,
-    r.performance || r.branchPerformance || 0,
-    `"${(r.status || 'Completed').replace(/"/g, '""')}"`,
-  ])
-  const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\r\n')
-  if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
-    return csvContent
-  }
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.setAttribute('href', url)
-  link.setAttribute('download', `super_admin_revenue_report_${new Date().toISOString().split('T')[0]}.csv`)
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  const headers = ['S.No', 'Admin', 'Pharmacy', 'Purchases', 'Sales', 'Prescriptions', 'GST', 'Total Revenue', 'Performance (%)', 'Status']
+  const rows = items.map((r, i) => [i + 1, r.admin ?? r.adminName ?? '', r.branch ?? r.pharmacyName ?? '', r.purchases ?? 0, r.sales ?? 0, r.prescriptions ?? 0, r.gst ?? 0, r.revenue ?? r.totalRevenue ?? 0, r.performance ?? r.branchPerformance ?? null, r.status ?? ''])
+  if (typeof document === 'undefined') return csvReport(headers, rows)
+  const XLSX = await import('xlsx')
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([headers, ...rows]), 'Pharmacy reports')
+  XLSX.writeFile(workbook, 'pharmacy-report.xlsx')
 }
 
 export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
@@ -4637,14 +4617,7 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
     if (typeof window !== 'undefined' && window.print) window.print()
     return
   }
-  const escapeHtml = (value) =>
-    String(value ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;')
-
+  const escapeHtml = value => String(value ?? '-').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
   const html = `
     <!DOCTYPE html>
     <html>
@@ -4665,7 +4638,7 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
         <table>
           <thead>
             <tr>
-              <th>S.No</th><th>Admin</th><th>Branch</th><th>Purchases</th><th>Sales</th><th>Prescriptions</th><th>GST</th><th>Total Revenue</th><th>Status</th>
+              <th>S.No</th><th>Admin</th><th>Pharmacy</th><th>Purchases</th><th>Sales</th><th>Prescriptions</th><th>GST</th><th>Total Revenue</th><th>Performance (%)</th><th>Status</th>
             </tr>
           </thead>
           <tbody>
@@ -4678,7 +4651,8 @@ export const exportSuperAdminRevenuePdf = async (paramsOrRecords = {}) => {
                 <td>₹${escapeHtml(Number(r.sales || 0).toLocaleString('en-IN'))}</td>
                 <td>${escapeHtml(Number(r.prescriptions || 0))}</td>
                 <td>₹${escapeHtml(Number(r.gst || 0).toLocaleString('en-IN'))}</td>
-                <td><strong>₹${escapeHtml(Number(r.revenue || r.totalRevenue || 0).toLocaleString('en-IN'))}</strong></td>
+                <td><strong>₹${escapeHtml(Number(r.revenue ?? r.totalRevenue ?? 0).toLocaleString('en-IN'))}</strong></td>
+                <td>${escapeHtml(r.performance ?? r.branchPerformance ?? '-')}</td>
                 <td>${escapeHtml(r.status || 'Completed')}</td>
               </tr>
             `).join('')}
@@ -5432,3 +5406,21 @@ export function getSuperAdminSubscriptionRequest(id) {
     authRole: 'superAdmin',
   })
 }
+
+export const createPaymentGatewayLink = (payload) =>
+  request('payments/gateway/create-link', { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
+export const processPaymentGatewayCard = (payload) =>
+  request('payments/gateway/process-card', { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
+export const listPaymentGatewayAttempts = (params = {}) =>
+  request(`payments/gateway/attempts${queryString(params)}`)
+export const reconcilePaymentGatewayAttempt = (id) =>
+  request(replacePathParams('payments/gateway/attempts/{id}/reconcile', { id }), { method: 'POST' })
+export const recordSplitCashPayment = (billId, payload) =>
+  request(replacePathParams('pharmacy/operations/bills/{billId}/split-payment', { billId }), { authRole: 'pharmacist', method: 'POST', body: JSON.stringify(apiPayload(payload)) })
+export const listPendingBankTransfers = (params = {}) =>
+  request(`payments/bank-transfers${queryString(params)}`, { authRole: 'pharmacyAdmin' })
+export const getPaymentRefundStatus = (paymentId, refundId) =>
+  request(replacePathParams('pharmacy/payments/{id}/refunds/{refundId}', { id: paymentId, refundId }), { authRole: 'pharmacyAdmin' })
+
+export const resumePaymentGatewayAttempt = (id) =>
+  request(replacePathParams('payments/gateway/attempts/{id}/resume', { id }), { authRole: 'pharmacist', method: 'POST' })

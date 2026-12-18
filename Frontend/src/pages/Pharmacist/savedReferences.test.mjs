@@ -339,6 +339,10 @@ test('browser: Saved References tabs, draft resume, read-only bill/prescription 
     await command('Page.navigate', { url: `http://127.0.0.1:${port}/pharmacist/dispensing` })
     await waitFor("document.querySelector('.rx-heading-actions button')")
 
+    // New patient entry must not wait for or eagerly fetch optional catalogs.
+    assert.equal(await evaluate("Boolean(document.querySelector('.rx-details-grid'))"), true)
+    assert.equal(await evaluate("window.__refRequests.some(value => /GET .*\\/(dispensing\\/medicines|dispensing\\/patients|medicine\\/strengths|pharmacist\\/inventory)/.test(value))"), false)
+
     // 1. Button shows "Saved References" with icon
     const btnText = await evaluate("[...document.querySelectorAll('.rx-heading-actions button')].map(b => b.textContent.trim())")
     assert.deepEqual(btnText, ['Saved References'])

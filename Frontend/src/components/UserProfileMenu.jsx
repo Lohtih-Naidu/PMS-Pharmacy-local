@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { clearApiCaches, logoutPharmacist, logoutPharmacyAdmin, logoutSuperAdmin } from '../config/api'
-import { useToast } from './ToastProvider'
 import './UserProfileMenu.css'
 
 function MenuIcon({ name, size = 20, className = '' }) {
@@ -70,7 +69,7 @@ function getProfile(roleType) {
         const healedUser = { ...user, name: displayName, email: cleanEmail }
         sessionStorage.setItem('pharmacyAdminUser', JSON.stringify(healedUser))
         localStorage.setItem('pharmacyAdminUser', JSON.stringify(healedUser))
-      } catch {}
+      } catch { /* Storage may be unavailable; retain the resolved profile in memory. */ }
     }
 
     return {
@@ -116,9 +115,8 @@ function clearRoleSession(roleType) {
   localStorage.removeItem('pharmacySettings')
 }
 
-function UserProfileMenu({ roleType = 'pharmacy-admin' }) {
+function UserProfileMenu({ roleType = 'pharmacy-admin', connectionStatus }) {
   const navigate = useNavigate()
-  const { showToast } = useToast()
   const wrapRef = useRef(null)
   const [open, setOpen] = useState(false)
   const [profile, setProfile] = useState(() => getProfile(roleType))
@@ -167,14 +165,14 @@ function UserProfileMenu({ roleType = 'pharmacy-admin' }) {
       <button className={`user-profile-chip${open ? ' open' : ''}`} type="button" onClick={() => setOpen((value) => !value)} title={profile.name || profile.roleLabel || 'User'}>
         <span className="user-profile-avatar-shell">
           <span className="user-profile-avatar">{initials(profile.name || profile.roleLabel || 'User')}</span>
-          <span className="user-profile-online-dot" />
+          <span className="user-profile-online-dot" style={roleType === 'pharmacist' ? { background: connectionStatus === 'Server connected' ? '#10b981' : '#64748b' } : undefined} />
         </span>
         <span className="user-profile-copy">
           <strong>{profile.name}</strong>
           {roleType === 'pharmacist' ? (
-            <span style={{ fontSize: '11px', color: '#10b981', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-              Online
+            <span style={{ fontSize: '11px', color: connectionStatus === 'Server connected' ? '#10b981' : '#64748b', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: connectionStatus === 'Server connected' ? '#10b981' : '#64748b', display: 'inline-block' }} />
+              {connectionStatus || 'Pharmacist'}
             </span>
           ) : (
             <em>{profile.roleLabel || 'Admin'}</em>
@@ -228,7 +226,7 @@ function UserProfileMenu({ roleType = 'pharmacy-admin' }) {
               <span className="hc-profile-avatar-circle">
                 {initials(profile.name || profile.roleLabel || 'User')}
               </span>
-              <span className="hc-profile-online-dot" aria-hidden="true" />
+              <span className="hc-profile-online-dot" aria-hidden="true" style={roleType === 'pharmacist' ? { background: connectionStatus === 'Server connected' ? '#10b981' : '#64748b' } : undefined} />
             </span>
 
             <span className="hc-profile-info">
@@ -246,9 +244,9 @@ function UserProfileMenu({ roleType = 'pharmacy-admin' }) {
                 <span className="hc-profile-badge">
                   {profile.roleLabel}
                 </span>
-                <span className="hc-profile-status">
-                  <span className="hc-profile-status-dot" aria-hidden="true" />
-                  Online
+                <span className="hc-profile-status" style={roleType === 'pharmacist' ? { color: connectionStatus === 'Server connected' ? '#10b981' : '#64748b' } : undefined}>
+                  <span className="hc-profile-status-dot" aria-hidden="true" style={roleType === 'pharmacist' ? { background: connectionStatus === 'Server connected' ? '#10b981' : '#64748b' } : undefined} />
+                  {roleType === 'pharmacist' ? (connectionStatus || 'Pharmacist') : 'Online'}
                 </span>
               </span>
             </span>

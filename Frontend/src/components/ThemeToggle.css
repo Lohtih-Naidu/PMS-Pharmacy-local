@@ -27,7 +27,21 @@
 [data-pms-theme] .auth-form input:focus { border-color:var(--pms-accent); box-shadow:0 0 0 4px color-mix(in srgb,var(--pms-accent) 18%,transparent); }
 [data-pms-theme] .super-admin-sidebar,[data-pms-theme] .branch-admin-sidebar,[data-pms-theme] .pharmacist-sidebar,[data-pms-theme] .profile-sidebar,[data-pms-theme] .admins-sidebar { background:var(--pms-sidebar)!important; border-color:var(--pms-border)!important; }
 [data-pms-theme] .super-admin-shell,[data-pms-theme] .branch-admin-page,[data-pms-theme] .pharmacist-page,[data-pms-theme] .admins-page-shell,[data-pms-theme] .reference-dashboard,[data-pms-theme] .profile-page { background:var(--pms-page-gradient)!important; background-attachment:fixed!important; }
-[data-pms-theme] .super-admin-topbar,[data-pms-theme] .branch-admin-header,[data-pms-theme] .admin-topbar,[data-pms-theme] .pharmacist-header,[data-pms-theme] .profile-topbar { background:var(--pms-sidebar)!important; border-bottom:1px solid color-mix(in srgb,var(--pms-border) 80%,transparent)!important; box-shadow:none!important; }
+/* Authentication panels use the same solid surface as other page cards. */
+[data-pms-theme] .auth-card {
+  background: var(--pms-surface, #ffffff) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* All dashboard and public navigation headers share the same opaque surface. */
+[data-pms-theme] :is(.super-admin-topbar, .branch-admin-header, .admin-topbar, .pharmacist-header, .profile-topbar, .pms-nav, .plan-inquiry-header, .demo-request-header) {
+  background: linear-gradient(var(--pms-sidebar, #ddf6f3), var(--pms-sidebar, #ddf6f3)), #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-bottom: 1px solid var(--pms-border, #c5ebe7) !important;
+  box-shadow: none !important;
+}
 [data-pms-theme] .super-admin-topbar-search,[data-pms-theme] .branch-admin-top-search { background:var(--pms-surface)!important; border-color:var(--pms-border)!important; }
 [data-pms-theme] .profile-search { background:var(--pms-surface)!important; border-color:var(--pms-border)!important; color:var(--pms-muted)!important; }
 [data-pms-theme] .branch-admin-header .branch-admin-menu,[data-pms-theme] .profile-topbar button { color:var(--pms-accent-strong)!important; }

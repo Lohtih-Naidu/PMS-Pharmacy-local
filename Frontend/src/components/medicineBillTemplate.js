@@ -1,0 +1,1 @@
+export const DEFAULT_BILL_TEMPLATE = { template: 'classic', title: 'Medicine Bill', logoUrl: '', footer: 'Thank you for choosing our pharmacy.', terms: '', showPatientContact: true, showGender: true, showBatch: true, showGst: true }

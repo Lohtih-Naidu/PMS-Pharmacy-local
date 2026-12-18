@@ -197,6 +197,8 @@ img {
   overflow: hidden !important;
 }
 .branch-admin-main {
+  width: 100% !important;
+  min-width: 0 !important;
   height: 100vh !important;
   display: block !important;
   overflow-y: auto !important;

@@ -14,6 +14,7 @@ namespace AuthDemo.Services;
 
 public class MedicineImportService : IMedicineImportService
 {
+    public const string ExampleTemplateMedicineCode = "SAMPLE-DELETE-ROW";
     private readonly AppDbContext _db;
 
     /*
@@ -208,6 +209,9 @@ public class MedicineImportService : IMedicineImportService
 
             foreach (var uploadedRow in uploadedRows)
             {
+                if (string.Equals(GetDictionaryValue(uploadedRow.Values, "MedicineCode")?.Trim(), ExampleTemplateMedicineCode, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 var importRow = new MedicineImportRow
                 {
                     MedicineImportId = import.Id,

@@ -887,7 +887,7 @@ public class PharmacySuperAdminController : ControllerBase
     }
 
     // ============================================================
-    // DELETE / DEACTIVATE PHARMACY ADMIN
+    // PERMANENTLY DELETE PHARMACY ADMIN
     // DELETE /api/pharmacy-super-admin/admins/{id}
     // ============================================================
 
@@ -910,14 +910,21 @@ public class PharmacySuperAdminController : ControllerBase
             });
         }
 
-        if (!admin.IsActive)
-            return NoContent();
+        var permissions = await _db.UserPermissions
+            .Where(x => x.UserId == id)
+            .ToListAsync();
+        _db.UserPermissions.RemoveRange(permissions);
 
-        admin.IsActive = false;
+        var notificationStates = await _db.PharmacyNotificationUserStates
+            .Where(x => x.UserId == id)
+            .ToListAsync();
+        _db.PharmacyNotificationUserStates.RemoveRange(notificationStates);
+
+        _db.Users.Remove(admin);
 
         AddAudit(
-            "Deactivate Pharmacy Admin",
-            $"Pharmacy Admin ID {id} deactivated",
+            "Delete Pharmacy Admin",
+            $"Pharmacy Admin ID {id} permanently deleted",
             branchId: admin.BranchId);
 
         await _db.SaveChangesAsync();

@@ -4,15 +4,16 @@
    ========================================================================== */
 
 .branch-admin-page {
+  --branch-admin-sidebar-width: 248px;
   min-height: 100vh;
   width: 100%;
   display: block;
-  padding-left: 248px;
+  padding-left: var(--branch-admin-sidebar-width);
   overflow-x: hidden;
   background: 
     radial-gradient(ellipse 70% 55% at 90% 12%, rgba(186, 230, 253, 0.7) 0%, rgba(199, 240, 255, 0.4) 40%, transparent 75%),
     radial-gradient(ellipse 60% 45% at 95% 45%, rgba(167, 243, 208, 0.3) 0%, rgba(207, 250, 254, 0.25) 35%, transparent 70%),
-    radial-gradient(ellipse 50% 35% at 20% 0%, rgba(219, 234, 254, 0.55) 0%, transparent 65%),
+    radial-gradient(ellipse 100% 35% at 20% 0%, rgba(219, 234, 254, 0.55) 0%, transparent 65%),
     linear-gradient(145deg, #f2f8fe 0%, #ebf5fc 45%, #e1effa 100%);
   background-attachment: fixed;
   color: #0f172a;
@@ -21,11 +22,12 @@
 }
 
 .branch-admin-page.sidebar-collapsed {
-  padding-left: 72px;
+  --branch-admin-sidebar-width: 72px;
+  padding-left: var(--branch-admin-sidebar-width);
 }
 
 .branch-admin-sidebar {
-  width: 248px;
+  width: var(--branch-admin-sidebar-width);
   height: 100vh;
   max-height: 100dvh;
   box-sizing: border-box;
@@ -240,7 +242,7 @@
 
 /* Collapsed Sidebar */
 .branch-admin-page.sidebar-collapsed .branch-admin-sidebar {
-  width: 72px;
+  width: var(--branch-admin-sidebar-width);
   padding: 16px 8px;
 }
 

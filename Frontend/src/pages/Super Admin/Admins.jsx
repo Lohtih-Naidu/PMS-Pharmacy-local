@@ -205,6 +205,7 @@ function Admins() {
   const [viewingAdmin, setViewingAdmin] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const didLoadInitialData = useRef(false)
+  const adminLoadVersion = useRef(0)
 
   const filteredAdmins = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase()
@@ -275,19 +276,22 @@ function Admins() {
   }, [])
 
   const loadAdmins = useCallback(async () => {
+    const version = ++adminLoadVersion.current
     setLoading(true)
     setError(null)
     try {
-      const response = await listPharmacyAdmins({ page: 1, pageSize: 100 }, { timeout: 60000 })
+      const response = await listPharmacyAdmins({ page: 1, pageSize: 100 }, { timeout: 60000, cache: 'no-store', dedupe: false })
       const list = normalizeList(response)
-      setAdmins(list)
+      if (version === adminLoadVersion.current) setAdmins(list)
+      return list
     } catch (err) {
+      if (version !== adminLoadVersion.current) return null
       setAdmins([])
       const message = err.message || 'Unable to load pharmacy admins.'
       setError(message)
       showToast(message, 'error')
     } finally {
-      setLoading(false)
+      if (version === adminLoadVersion.current) setLoading(false)
     }
   }, [showToast])
 
@@ -408,12 +412,20 @@ function Admins() {
       showToast('Unable to delete admin: missing admin ID.', 'error')
       return
     }
-    if (!await confirmAction(`Are you sure you want to delete ${getName(admin)}?`)) return
+    if (!await confirmAction(`Are you sure you want to permanently delete ${getName(admin)}? This cannot be undone.`)) return
 
     try {
       const response = await deleteSuperAdminRole(adminId)
+      // Discard any list request started before the deletion completed.
+      adminLoadVersion.current += 1
+      setAdmins((current) => current.filter((item) => getId(item) !== adminId))
+      const refreshedAdmins = await loadAdmins()
+      if (!refreshedAdmins) return
+      if (refreshedAdmins.some((item) => getId(item) === adminId)) {
+        showToast('The server still returned this admin after deletion. Restart or update the backend and try again.', 'error')
+        return
+      }
       showToast(response?.message || 'Admin deleted successfully.')
-      await loadAdmins()
     } catch (error) {
       showToast(error.message || 'Unable to delete admin.', 'error')
     }
