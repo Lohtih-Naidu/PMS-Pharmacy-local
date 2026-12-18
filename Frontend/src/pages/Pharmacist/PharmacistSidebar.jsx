@@ -74,7 +74,7 @@ function PharmacistSidebar({ activeLabel, onNavigate }) {
     <aside className="branch-admin-sidebar pharmacist-sidebar" aria-label="Pharmacist navigation">
       {/* Brand Header */}
       <div className="branch-admin-brand" onClick={() => goTo('/pharmacist/dashboard')} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); goTo('/pharmacist/dashboard') } }} role="button" tabIndex={0}>
-        <PmsBrandLogo className="branch-admin-brand-mark" alt={`${appName || 'PMS'} logo`} />
+        <PmsBrandLogo scope="pharmacy" className="branch-admin-brand-mark" alt={`${appName || 'PMS'} logo`} />
         <div className="branch-admin-brand-copy">
           <strong>{appName || 'PMS'}</strong>
           <small>Pharmacist Console</small>

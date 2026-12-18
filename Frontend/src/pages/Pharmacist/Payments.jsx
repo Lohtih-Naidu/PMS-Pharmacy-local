@@ -35,10 +35,12 @@ import {
   downloadBillInvoicePdf,
   generateBill,
   listBills,
+  getBill,
   simulateQrPayment
 } from '../../config/api'
 import { useToast } from '../../components/ToastProvider'
 import MedicineBillReceipt from '../../components/MedicineBillReceipt'
+import { buildConsolidatedBillSummary } from '../../components/billSummaryModel'
 import './Payments.css'
 
 function formatMoney(amount, currency = 'INR') {
@@ -93,6 +95,7 @@ export default function PharmacistPayments() {
 
   // Live Bill Status State (GET /api/payments/bills/{billId}/status)
   const [billStatus, setBillStatus] = useState(null)
+  const [billDetails, setBillDetails] = useState(null)
   const [statusLoading, setStatusLoading] = useState(false)
   const [statusError, setStatusError] = useState('')
 
@@ -160,6 +163,7 @@ export default function PharmacistPayments() {
     const rawId = String(idToFetch || '').trim()
     if (!rawId) {
       setBillStatus(null)
+      setBillDetails(null)
       setHistoryItems([])
       return
     }
@@ -169,9 +173,10 @@ export default function PharmacistPayments() {
     setHistoryLoading(true)
 
     try {
-      const [statusRes, historyRes] = await Promise.allSettled([
+      const [statusRes, historyRes, detailsRes] = await Promise.allSettled([
         getBillPaymentStatus(rawId),
-        getBillPaymentHistory(rawId)
+        getBillPaymentHistory(rawId),
+        getBill(rawId, { maxRetries: 0, cache: 'no-store' }),
       ])
 
       if (statusRes.status === 'fulfilled') {
@@ -184,6 +189,13 @@ export default function PharmacistPayments() {
       } else {
         setStatusError(statusRes.reason?.message || `Failed to fetch status for Bill #${rawId}`)
         setBillStatus(null)
+      }
+
+      if (detailsRes.status === 'fulfilled') {
+        const billPayload = detailsRes.value?.bill || detailsRes.value?.Bill || detailsRes.value?.data || detailsRes.value || null
+        setBillDetails(billPayload)
+      } else {
+        setBillDetails(null)
       }
 
       if (historyRes.status === 'fulfilled') {
@@ -566,6 +578,7 @@ export default function PharmacistPayments() {
   const balanceDue = Number(billStatus?.balanceDue ?? Math.max(0, grandTotal - paidAmount))
   const currencyCode = billStatus?.currency || 'INR'
   const billStatusBadge = String(billStatus?.status || (balanceDue <= 0 && grandTotal > 0 ? 'Paid' : 'Unpaid')).toLowerCase()
+  const billSummary = buildConsolidatedBillSummary(billDetails, billStatus, { currency: currencyCode })
 
   return (
     <PharmacistLayout activeLabel="Payments">
@@ -784,6 +797,34 @@ export default function PharmacistPayments() {
                     <div className="pm-stat-box is-due">
                       <span className="pm-stat-label">Balance Due</span>
                       <span className="pm-stat-val">{formatMoney(balanceDue, currencyCode)}</span>
+                    </div>
+                  </div>
+                )}
+
+                {!statusLoading && billSummary.hasSummary && (
+                  <div className="pm-bill-breakdown" aria-label="Consolidated bill summary">
+                    <div className="pm-bill-breakdown-item">
+                      <span>Medicine Subtotal</span>
+                      <strong>{billSummary.medicineSubtotal != null ? formatMoney(billSummary.medicineSubtotal, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>Discount</span>
+                      <strong>{formatMoney(billSummary.discount, currencyCode)}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>Taxable Amount</span>
+                      <strong>{billSummary.taxableAmount != null ? formatMoney(billSummary.taxableAmount, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item">
+                      <span>
+                        GST (Consolidated)
+                        {billSummary.taxSplitText ? <small className="pm-bill-breakdown-note">{billSummary.taxSplitText}</small> : null}
+                      </span>
+                      <strong>{billSummary.gstAmount != null ? formatMoney(billSummary.gstAmount, currencyCode) : '—'}</strong>
+                    </div>
+                    <div className="pm-bill-breakdown-item is-total">
+                      <span>Grand Total</span>
+                      <strong>{billSummary.grandTotal != null ? formatMoney(billSummary.grandTotal, currencyCode) : '—'}</strong>
                     </div>
                   </div>
                 )}
@@ -1068,7 +1109,7 @@ export default function PharmacistPayments() {
                 )}
 
                 {/* Payment History Table (GET /api/payments/bills/{billId}/history) */}
-                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} />}
+                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} initialBill={billDetails} />}
 
                 <div style={{ marginTop: '24px' }}>
                   <div className="pm-card-heading">

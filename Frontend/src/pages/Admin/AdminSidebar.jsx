@@ -106,7 +106,7 @@ function AdminSidebar({ activeLabel, hospitalName = 'PMS', branchName = 'Admin C
     <aside className="branch-admin-sidebar" aria-label="Admin navigation">
       {/* Brand Header */}
       <div className="branch-admin-brand" onClick={() => navigate('/admin/dashboard')} role="button" tabIndex={0}>
-        <PmsBrandLogo className="branch-admin-brand-mark" alt={`${appName || hospitalName || 'PMS'} logo`} />
+        <PmsBrandLogo scope="pharmacy" className="branch-admin-brand-mark" alt={`${appName || hospitalName || 'PMS'} logo`} />
         <div className="branch-admin-brand-copy">
           <strong>{appName || hospitalName || 'PMS'}</strong>
           <small title={currentPharmacyName || branchName || undefined}>Admin Console</small>
