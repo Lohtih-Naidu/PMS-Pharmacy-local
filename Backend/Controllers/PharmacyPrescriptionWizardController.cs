@@ -218,6 +218,7 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         _db.Appointments.Add(appt); await _db.SaveChangesAsync();
         var rx = new Prescription { PharmacyId = a.Pharmacy, BranchId = a.Branch, PatientId = patient.Id,
             DoctorId = doctor.Id, AppointmentId = appt.Id, PrescriptionDate = draft.PrescriptionDate,
+            ReceivedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
             Notes = draft.Notes, SourceSystem = "PharmacyStandalone", Status = Prescription.StatusPending,
             Medicines = draft.Lines.Select(x => new PrescriptionItem { MedicineId = x.MedicineId, MedicineName = x.MedicineName,
                 Days = x.DurationDays, Quantity = x.Quantity, Morning = x.MorningUnits > 0,

@@ -2307,8 +2307,29 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("varchar(200)");
 
+                    b.Property<DateTime?>("SecondCheckAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int?>("SecondCheckByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("SecondCheckConfirmed")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("SecondCheckLineIdsJson")
+                        .HasMaxLength(1000)
+                        .HasColumnType("varchar(1000)");
+
+                    b.Property<string>("SecondCheckVersion")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
                     b.Property<bool>("VerifiedForRestocking")
                         .HasColumnType("tinyint(1)");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
@@ -3494,6 +3515,9 @@ namespace AuthDemo.Migrations
                     b.Property<bool>("IsPrinted")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<bool>("IsUrgent")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<string>("Notes")
                         .IsRequired()
                         .HasColumnType("longtext");
@@ -3513,6 +3537,12 @@ namespace AuthDemo.Migrations
                     b.Property<int?>("PrintedByUserId")
                         .HasColumnType("int");
 
+                    b.Property<string>("Priority")
+                        .HasColumnType("longtext");
+
+                    b.Property<DateTime?>("ReceivedAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<string>("RequestId")
                         .HasColumnType("varchar(255)");
 
@@ -3525,6 +3555,9 @@ namespace AuthDemo.Migrations
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("longtext");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime(6)");
 
                     b.Property<DateTime?>("ValidUntil")
                         .HasColumnType("datetime(6)");
