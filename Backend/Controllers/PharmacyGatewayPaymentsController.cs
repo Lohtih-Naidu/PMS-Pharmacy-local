@@ -439,7 +439,8 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             var link = await PmsCashfreeSupport.GetOrCreateLinkAsync(client, attempt.CashfreeLinkId!, attempt.Amount,
                 $"PMS pharmacy bill #{bill.Id}",
                 new { customer_name = patient.Name, customer_phone = patient.Phone, customer_email = patient.Email },
-                webhookUrl, ct, paymentMethods);
+                webhookUrl, ct, paymentMethods,
+                method == "qr" ? new DateTimeOffset(DateTime.SpecifyKind(attempt.CreatedAt, DateTimeKind.Utc)).AddMinutes(5) : null);
             if (!link.Matches(attempt.CashfreeLinkId!, attempt.Amount))
                 return Conflict(new { message = "Cashfree link details do not match this bill." });
             if (link.IsPaid)
