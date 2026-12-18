@@ -17,7 +17,8 @@ public sealed class PharmacySubscriptionPlansController(AppDbContext db) : Contr
     private static readonly Expression<Func<PharmacySubscriptionPlan, PharmacySubscriptionPlanResponse>>
         ProjectPlan = plan => new PharmacySubscriptionPlanResponse(
             plan.Id, plan.Code, plan.Name, plan.AmountPaise, "INR",
-            plan.BillingIntervalMonths, plan.BranchLimit, plan.IsPublished);
+            plan.BillingIntervalMonths, plan.BranchLimit, plan.IsPublished,
+            plan.PharmacistLimit, plan.Tagline, plan.Badge, plan.Popular, plan.FeaturesJson);
 
     [HttpGet]
     public async Task<ActionResult<List<PharmacySubscriptionPlanResponse>>> List(
@@ -64,7 +65,8 @@ public sealed class PharmacySubscriptionPlansController(AppDbContext db) : Contr
 
         return CreatedAtAction(nameof(GetById), new { id = plan.Id }, new PharmacySubscriptionPlanResponse(
             plan.Id, plan.Code, plan.Name, plan.AmountPaise, "INR",
-            plan.BillingIntervalMonths, plan.BranchLimit, plan.IsPublished));
+            plan.BillingIntervalMonths, plan.BranchLimit, plan.IsPublished,
+            plan.PharmacistLimit, plan.Tagline, plan.Badge, plan.Popular, plan.FeaturesJson));
     }
 
     [HttpPut("{id:int}")]
@@ -109,12 +111,19 @@ public sealed class PharmacySubscriptionPlansController(AppDbContext db) : Contr
         plan.BillingIntervalMonths = request.BillingIntervalMonths;
         plan.BranchLimit = request.BranchLimit;
         plan.IsPublished = request.IsPublished;
+        plan.PharmacistLimit = request.PharmacistLimit;
+        if (request.Tagline != null) plan.Tagline = request.Tagline.Trim();
+        if (request.Badge != null) plan.Badge = request.Badge.Trim();
+        if (request.Popular.HasValue) plan.Popular = request.Popular.Value;
+        if (request.Features != null)
+            plan.FeaturesJson = System.Text.Json.JsonSerializer.Serialize(request.Features.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()));
     }
 }
 
 public sealed record PharmacySubscriptionPlanResponse(
     int Id, string Code, string Name, int? AmountPaise, string Currency,
-    int BillingIntervalMonths, int? BranchLimit, bool IsPublished);
+    int BillingIntervalMonths, int? BranchLimit, bool IsPublished,
+    int? PharmacistLimit, string? Tagline, string? Badge, bool Popular, string? FeaturesJson);
 
 public class UpdatePharmacySubscriptionPlanRequest
 {
@@ -131,6 +140,15 @@ public class UpdatePharmacySubscriptionPlanRequest
     public int? BranchLimit { get; init; }
 
     public bool IsPublished { get; init; }
+    [Range(0, int.MaxValue)]
+    public int? PharmacistLimit { get; init; }
+    [StringLength(500)]
+    public string? Tagline { get; init; }
+    [StringLength(80)]
+    public string? Badge { get; init; }
+    public bool? Popular { get; init; }
+    [MaxLength(50)]
+    public string[]? Features { get; init; }
 }
 
 public sealed class CreatePharmacySubscriptionPlanRequest : UpdatePharmacySubscriptionPlanRequest

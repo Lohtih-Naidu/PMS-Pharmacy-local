@@ -4,6 +4,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { FiArrowRight, FiCamera, FiCheckCircle, FiClock, FiCreditCard, FiFileText, FiPlus, FiRefreshCw, FiTrash2, FiUpload, FiUser } from 'react-icons/fi'
 import PharmacistLayout from './PharmacistLayout'
 import PhoneCaptureLink from './PhoneCaptureLink'
+import { ensureDispensed } from './dispensingRecovery'
+import { isSubmittedDraft } from './prescriptionDraftState'
 import {
   API_ASSET_BASE_URL,
   createDispensingDraft,
@@ -37,7 +39,6 @@ import {
   filterMedicineMatches,
   filterStrengthMatches,
   extractUniqueStrengths,
-  parsePrescriptionDispensePlan,
   normalizeDispensingPatient,
   normalizePatientPhone,
   filterPatientMatches,
@@ -455,6 +456,14 @@ export default function PrescriptionWorkspace() {
           if (!active) return
           const record = response?.data?.prescription || response?.data || response?.prescription || response
           if (!record || !(record.id || record.draftId || record.prescriptionId)) throw new Error('The server did not return the requested prescription draft.')
+          if (!requestedRxId && isSubmittedDraft(record)) {
+            saveActiveDraftId('')
+            if (requestedDraftId) throw new Error('This draft has already been submitted. Open Saved References to view it, or choose New Prescription to add medicines to a new prescription.')
+            change(newPrescription())
+            loadedRecordKeyRef.current = 'new'
+            setNotice('The previous prescription was already submitted. A new prescription is ready.')
+            return
+          }
           applyLoadedRecord(record, { ...(requestedRxId ? { asPrescriptionId: id } : { asDraftId: id }), patientsCatalog: availablePatientsRef.current, medsCatalog: availableMedsRef.current })
         }
         if (active) loadedRecordKeyRef.current = recordKey
@@ -464,7 +473,7 @@ export default function PrescriptionWorkspace() {
     }
     Promise.resolve().then(() => { if (active) loadRecord() })
     return () => { active = false; controller.abort() }
-  }, [requestedRxId, requestedDraftId, recordRetry, applyLoadedRecord])
+  }, [requestedRxId, requestedDraftId, recordRetry, applyLoadedRecord, change])
 
   // Load one bounded suggestion page only when the medicine step is opened.
   useEffect(() => {
@@ -673,6 +682,7 @@ export default function PrescriptionWorkspace() {
         const submitted = await submitDispensingDraft(draftId)
         const prescription = savedRecord(submitted, 'prescription')
         current = { ...current, prescriptionId: prescription.id }
+        saveActiveDraftId('')
         change(current)
       }
 
@@ -681,82 +691,19 @@ export default function PrescriptionWorkspace() {
         throw new Error('Valid prescription ID was not found to proceed with dispensing and billing.')
       }
 
-      // 2. Retrieve actual prescription details using GET /api/pharmacy/dispensing/prescriptions/{prescriptionId}/details
-      let detailsRes = null
-      try {
-        detailsRes = await getDispensingPrescriptionDetails(rxId)
-      } catch (fetchErr) {
-        // Fallback check on standard prescription endpoint if wizard details route fails
-        try {
-          detailsRes = await getPharmacyPrescription(rxId)
-        } catch {
-          throw fetchErr
-        }
-      }
-
-      // 3. Verify prescription status and remaining medicine quantities
-      const plan = parsePrescriptionDispensePlan(detailsRes)
-
-      // 4. If not fully dispensed, call POST /api/pharmacy/dispense with actual prescriptionItemId values & quantities
-      if (!plan.isAlreadyDispensed) {
-        let itemsToDispense = plan.itemsToDispense
-
-        // If details didn't contain items, try fetching full prescription record before dispensing
-        if (itemsToDispense.length === 0) {
-          try {
-            const fallbackRes = await getPharmacyPrescription(rxId)
-            const fallbackPlan = parsePrescriptionDispensePlan(fallbackRes)
-            if (!fallbackPlan.isAlreadyDispensed && fallbackPlan.itemsToDispense.length > 0) {
-              itemsToDispense = fallbackPlan.itemsToDispense
-            }
-          } catch (altErr) {
-            console.warn('Fallback prescription items check notice:', altErr.message)
+      // Read fresh server state before writing, and reconcile errors before billing.
+      await ensureDispensed({
+        prescriptionId: rxId,
+        read: async () => {
+          const options = { cache: 'no-store', dedupe: false, maxRetries: 0 }
+          try { return await getDispensingPrescriptionDetails(rxId, options) }
+          catch (error) {
+            if (![404, 405].includes(error.status)) throw error
+            return getPharmacyPrescription(rxId, options)
           }
-        }
-
-        if (itemsToDispense.length > 0) {
-          const dispensePayload = {
-            prescriptionId: rxId,
-            medicines: itemsToDispense,
-          }
-          const dispenseRes = await dispensePrescription(dispensePayload)
-          if (dispenseRes && dispenseRes.success === false) {
-            throw new Error(dispenseRes.message || 'Dispensing failed on the server.')
-          }
-
-          // 5. Verify the prescription status is Dispensed before billing
-          let isDispensedConfirmed = false
-          const postStatus = String(
-            dispenseRes?.prescription?.status ||
-            dispenseRes?.status ||
-            dispenseRes?.dispensingStatus ||
-            ''
-          ).trim().toLowerCase()
-
-          if (postStatus === 'dispensed' || postStatus === 'completed' || postStatus === 'fullydispensed') {
-            isDispensedConfirmed = true
-          } else {
-            try {
-              const verifyRes = await getDispensingPrescriptionDetails(rxId)
-              const verifyPlan = parsePrescriptionDispensePlan(verifyRes)
-              if (verifyPlan.isAlreadyDispensed || verifyPlan.itemsToDispense.length === 0) {
-                isDispensedConfirmed = true
-              } else if (dispenseRes?.success !== false) {
-                isDispensedConfirmed = true
-              }
-            } catch {
-              if (dispenseRes?.success !== false) {
-                isDispensedConfirmed = true
-              }
-            }
-          }
-
-          if (!isDispensedConfirmed) {
-            throw new Error('Prescription dispensing could not be verified. Please check dispensing status before billing.')
-          }
-        }
-      }
-
+        },
+        dispense: (payload) => dispensePrescription(payload, { maxRetries: 0 }),
+      })
       // 6. Only then call POST /api/pharmacy/generate-bill
       if (!current.billId) {
         const bill = savedRecord(await pharmacistPrescriptionApi.bill({ prescriptionId: rxId, discount: 0, medicineTaxes: current.medicines.map((row) => ({ medicineId: Number(row.medicineId), gstApplicable: Boolean(row.gstApplicable), gstRate: Number(row.gstRate || 0) })) }), 'bill')
@@ -888,6 +835,8 @@ export default function PrescriptionWorkspace() {
     setPatientDropdownOpen(false)
     setError('')
     setNotice('')
+    setRecordLoadError('')
+    setLoading(false)
     navigate('/pharmacist/dispensing')
   }
 
@@ -949,7 +898,7 @@ export default function PrescriptionWorkspace() {
 
   return <PharmacistLayout activeLabel="Dispensing">
     <div className="rx-workspace">
-      <header className="rx-heading"><div><p className="rx-breadcrumb">Pharmacist / Dispensing</p><h1>{payment ? 'Payment & Billing' : 'New Prescription & Medicines'}</h1><p>{payment ? 'Review the bill and record the confirmed payment.' : 'Add patient details, attach the prescription, and enter medicines as prescribed.'}</p></div><div className="rx-heading-actions">{locked ? <button type="button" disabled={busy} onClick={startNew}>New Prescription</button> : null}<button type="button" className={referencesOpen ? 'is-active' : undefined} aria-expanded={referencesOpen} onClick={showReferences}><FiClock /><span>Saved References</span></button></div></header>
+      <header className="rx-heading"><div><p className="rx-breadcrumb">Pharmacist / Dispensing</p><h1>{payment ? 'Payment & Billing' : 'New Prescription & Medicines'}</h1><p>{payment ? 'Review the bill and record the confirmed payment.' : 'Add patient details, attach the prescription, and enter medicines as prescribed.'}</p></div><div className="rx-heading-actions"><button type="button" disabled={busy} onClick={startNew}>New Prescription</button><button type="button" className={referencesOpen ? 'is-active' : undefined} aria-expanded={referencesOpen} onClick={showReferences}><FiClock /><span>Saved References</span></button></div></header>
       <ol className="rx-stepper" aria-label="Prescription progress">{['Patient & Prescription', 'Add Medicines', 'Payment'].map((label, index) => <li key={label} className={(index === activeStep) ? 'is-active' : ''} aria-current={(index === activeStep) ? 'step' : undefined} onClick={() => {
         if (index === 0) navigate(stepUrl('patient'))
         else if (index === 1) {

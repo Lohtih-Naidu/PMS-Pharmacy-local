@@ -59,6 +59,34 @@ public class PharmacyService : IPharmacyService
         int branchId,
         int userId)
     {
+        // Retry only a confirmed, rolled-back concurrency failure. Never retry
+        // an unknown commit result or a completed dispense operation.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await DispensePrescriptionAttemptAsync(dto, pharmacyId, branchId, userId);
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < 2)
+            {
+                // The failed attempt rolled back both stock and ledger entries.
+                // Re-read prescription status, reservations and usable batches.
+                _context.ChangeTracker.Clear();
+            }
+            catch (DbUpdateConcurrencyException exception)
+            {
+                throw new InvalidOperationException(
+                    "Inventory is being updated by another operation. Please retry dispensing. This attempt did not deduct stock.", exception);
+            }
+        }
+    }
+
+    private async Task<string> DispensePrescriptionAttemptAsync(
+        DispensePrescriptionDto dto,
+        int pharmacyId,
+        int branchId,
+        int userId)
+    {
         var scopedBranch =
             await GetActiveBranchAsync(
                 pharmacyId,
@@ -331,7 +359,7 @@ public class PharmacyService : IPharmacyService
         catch (DbUpdateConcurrencyException)
         {
             await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
+            throw;
         }
         catch
         {
@@ -717,7 +745,7 @@ public class PharmacyService : IPharmacyService
         catch (DbUpdateConcurrencyException)
         {
             await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
+            throw new InvalidOperationException("The bill changed while it was being generated. Reload the prescription and retry billing.");
         }
         catch
         {
@@ -867,7 +895,7 @@ public class PharmacyService : IPharmacyService
         catch (DbUpdateConcurrencyException)
         {
             await transaction.RollbackAsync();
-            throw new InvalidOperationException("Stock changed while this prescription was being dispensed. Refresh inventory and retry.");
+            throw new InvalidOperationException("The bill or payment changed while recording payment. Refresh the bill and check its payment status before trying again.");
         }
         catch
         {

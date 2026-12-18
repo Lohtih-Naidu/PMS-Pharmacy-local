@@ -358,18 +358,20 @@ export default function PharmacistPayments() {
       showToast('UPI QR Code generated. Ask customer to scan and pay.')
 
       // Calculate countdown timer
-      const expiresAtMs = data.expiresAt ? new Date(data.expiresAt).getTime() : Date.now() + 5 * 60 * 1000
-      const initialRemaining = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000))
+      const expiresAtMs = Math.min(
+        data.expiresAt ? new Date(data.expiresAt).getTime() : Infinity,
+        Date.now() + 5 * 60 * 1000
+      )
+      const initialRemaining = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
       setQrTimerRemaining(initialRemaining)
 
       qrTimerRef.current = setInterval(() => {
-        setQrTimerRemaining((prev) => {
-          if (prev <= 1) {
-            stopQrPolling()
-            return 0
-          }
-          return prev - 1
-        })
+        const remaining = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
+        setQrTimerRemaining(remaining)
+        if (remaining === 0) {
+          clearInterval(qrTimerRef.current)
+          qrTimerRef.current = null
+        }
       }, 1000)
 
       // Start Polling Attempt Status
@@ -936,6 +938,7 @@ export default function PharmacistPayments() {
                             <div className="pm-qr-container">
                               <p>Checkout amount: {formatMoney(qrData.amount)}{qrData.checkoutType === 'hosted_link_qr' ? ' - Scan to open Cashfree checkout' : ' - Scan to pay'}</p>
                               <div className="pm-qr-frame">
+                                {qrTimerRemaining > 0 ? (<>
                                 {qrData.qrImageUrl ? (
                                   <img
                                     src={qrData.qrImageUrl}
@@ -948,6 +951,7 @@ export default function PharmacistPayments() {
                                     <code>{qrData.qrId}</code>
                                   </div>
                                 )}
+                                </>) : <p>QR expired. Check payment status before generating another QR.</p>}
                               </div>
 
                               <div className="pm-qr-timer">

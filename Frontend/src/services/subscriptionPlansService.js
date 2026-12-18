@@ -213,29 +213,34 @@ export function normalizeSubscriptionPlan(raw = {}, index = 0) {
   const amountPaise = raw.amountPaise !== undefined ? raw.amountPaise : (monthlyPrice !== null ? monthlyPrice * 100 : null)
   const priceRupees = amountPaise !== null && amountPaise !== undefined ? Math.round(Number(amountPaise) / 100) : (monthlyPrice ?? yearlyPrice)
   const billingIntervalMonths = raw.billingIntervalMonths !== undefined ? Number(raw.billingIntervalMonths) : 1
-  const branchLimit = raw.branchLimit !== undefined && raw.branchLimit !== null ? Number(raw.branchLimit) : null
+  const branchLimit = raw.branchLimit === undefined ? undefined : raw.branchLimit === null ? null : Number(raw.branchLimit)
   const isPublished = raw.isPublished !== undefined ? Boolean(raw.isPublished) : true
 
   const fallback = getFallbackCopy(code, name)
-  const features = Array.isArray(raw.features) && raw.features.length > 0
-    ? raw.features.map(cleanFeatureText)
-    : fallback.features
+  let serverFeatures = raw.features
+  if (!Array.isArray(serverFeatures) && raw.featuresJson != null) {
+    try { serverFeatures = JSON.parse(raw.featuresJson) } catch { serverFeatures = undefined }
+  }
+  const features = Array.isArray(serverFeatures)
+    ? serverFeatures.map(cleanFeatureText)
+    : fallback.features.filter(feature => !/branch|location|staff|pharmacist accounts/i.test(feature))
 
   return {
     id,
     code,
     name,
-    tagline: raw.tagline || fallback.tagline,
+    tagline: raw.tagline ?? fallback.tagline,
     priceRupees,
     monthlyPrice,
     yearlyPrice,
     amountPaise,
     billingIntervalMonths,
     branchLimit,
+    pharmacistLimit: raw.pharmacistLimit,
     isPublished,
     active: isPublished,
     popular: raw.popular !== undefined ? Boolean(raw.popular) : fallback.popular,
-    badge: raw.badge !== undefined ? raw.badge : fallback.badge,
+    badge: raw.badge ?? fallback.badge,
     features,
     ctaText: raw.ctaText || 'Get Started',
     ctaLink: raw.ctaLink || '/login',
@@ -287,12 +292,22 @@ export async function getSuperAdminPlanById(id, options = {}) {
 }
 export const fetchSuperAdminSubscriptionPlan = getSuperAdminPlanById
 
+function customizationPayload(form) {
+  return {
+    pharmacistLimit: form.pharmacistLimit == null || form.pharmacistLimit === '' ? null : Number(form.pharmacistLimit),
+    tagline: String(form.tagline ?? '').trim(),
+    badge: String(form.badge ?? '').trim(),
+    popular: Boolean(form.popular),
+    features: (form.features || []).map(value => String(value).trim()).filter(Boolean),
+  }
+}
+
 // 4. Super Admin: Create plan
 // POST /api/pharmacy-subscriptions/plans
 export async function createSuperAdminPlan(formData = {}, options = {}) {
   const priceRupees = formData.priceRupees !== undefined && formData.priceRupees !== '' ? Number(formData.priceRupees) : null
   const amountPaise = priceRupees !== null && !Number.isNaN(priceRupees) ? Math.round(priceRupees * 100) : (formData.amountPaise ?? null)
-  const branchLimit = formData.branchLimit !== undefined && formData.branchLimit !== '' ? Number(formData.branchLimit) : null
+  const branchLimit = formData.branchLimit != null && formData.branchLimit !== '' ? Number(formData.branchLimit) : null
   const billingIntervalMonths = formData.billingIntervalMonths !== undefined ? Number(formData.billingIntervalMonths) : 1
 
   const payload = {
@@ -302,6 +317,7 @@ export async function createSuperAdminPlan(formData = {}, options = {}) {
     billingIntervalMonths,
     branchLimit,
     isPublished: Boolean(formData.isPublished),
+    ...customizationPayload(formData),
   }
 
   return await createSuperAdminSubscriptionPlan(payload, options)
@@ -312,7 +328,7 @@ export async function createSuperAdminPlan(formData = {}, options = {}) {
 export async function updateSuperAdminPlan(id, formData = {}, options = {}) {
   const priceRupees = formData.priceRupees !== undefined && formData.priceRupees !== '' ? Number(formData.priceRupees) : null
   const amountPaise = priceRupees !== null && !Number.isNaN(priceRupees) ? Math.round(priceRupees * 100) : (formData.amountPaise ?? null)
-  const branchLimit = formData.branchLimit !== undefined && formData.branchLimit !== '' ? Number(formData.branchLimit) : null
+  const branchLimit = formData.branchLimit != null && formData.branchLimit !== '' ? Number(formData.branchLimit) : null
   const billingIntervalMonths = formData.billingIntervalMonths !== undefined ? Number(formData.billingIntervalMonths) : 1
 
   const payload = {
@@ -321,6 +337,7 @@ export async function updateSuperAdminPlan(id, formData = {}, options = {}) {
     billingIntervalMonths,
     branchLimit,
     isPublished: Boolean(formData.isPublished),
+    ...customizationPayload(formData),
   }
 
   return await updateSuperAdminSubscriptionPlan(id, payload, options)
@@ -345,6 +362,7 @@ export async function toggleSuperAdminPlanPublish(id, options = {}) {
     billingIntervalMonths: norm.billingIntervalMonths,
     branchLimit: norm.branchLimit,
     isPublished: nextPublished,
+    ...customizationPayload(norm),
   }
 
   await updateSuperAdminSubscriptionPlan(id, payload, options)
@@ -373,7 +391,7 @@ export function getSubscriptionPlans() {
             id: item.id || `plan-${Date.now()}-${index}`,
             serverId: item.serverId,
             name: item.name || fallback.name || 'Custom Plan',
-            tagline: item.tagline || fallback.tagline || '',
+            tagline: item.tagline ?? fallback.tagline ?? '',
             monthlyPrice: Number(item.monthlyPrice) >= 0 ? Number(item.monthlyPrice) : (fallback.monthlyPrice || 0),
             yearlyPrice: Number(item.yearlyPrice) >= 0 ? Number(item.yearlyPrice) : (fallback.yearlyPrice || 0),
             popular: Boolean(item.popular),
@@ -383,6 +401,7 @@ export function getSubscriptionPlans() {
             ctaLink: item.ctaLink || fallback.ctaLink || '/login',
             active: item.active !== false && item.active !== 'false',
             branchLimit: item.branchLimit,
+            pharmacistLimit: item.pharmacistLimit,
           }
         })
       }
@@ -411,6 +430,7 @@ export function saveSubscriptionPlans(plans) {
       ctaLink: String(p.ctaLink || '').trim() || '/login',
       active: p.active !== false && p.active !== 'false',
       branchLimit: p.branchLimit,
+      pharmacistLimit: p.pharmacistLimit,
     }))
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized))
     window.dispatchEvent(new CustomEvent(EVENT_KEY, { detail: sanitized }))
