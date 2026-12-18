@@ -61,6 +61,11 @@ public int AppointmentId { get; set; }
     public DateTime CreatedAt { get; set; }
         = DateTime.UtcNow;
 
+    public DateTime? ReceivedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public string? Priority { get; set; }
+    public bool IsUrgent { get; set; }
+
     public ICollection<PrescriptionItem> Medicines { get; set; }
         = new List<PrescriptionItem>();
 }

@@ -889,6 +889,19 @@ public class ReturnsController : PharmacyApiControllerBase
     public async Task<IActionResult> Approve(
         int id)
     {
+        if (!IsPharmacist)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                Success = false,
+                Code = "PHARMACIST_APPROVAL_REQUIRED",
+                Message = "Only an authorized Pharmacist can approve customer returns for restocking."
+            });
+        }
+
+        var viewError = await CheckReturnPermission("View");
+        if (viewError != null) return viewError;
+
         var permissionError =
             await CheckReturnPermission(
                 "Edit");

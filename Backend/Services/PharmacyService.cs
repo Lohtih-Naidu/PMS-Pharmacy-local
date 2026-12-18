@@ -279,6 +279,7 @@ public class PharmacyService : IPharmacyService
                     prescription.Medicines.All(x => x.Status == "Dispensed")
                         ? Prescription.StatusDispensed
                         : Prescription.StatusPartiallyDispensed;
+                prescription.UpdatedAt = DateTime.UtcNow;
 
                 if (normalizedKey != null)
                 {
@@ -304,6 +305,7 @@ public class PharmacyService : IPharmacyService
                     await _realtime.PublishAsync(pharmacyId, branchId, "InventoryChanged", new { PrescriptionId = prescription.Id });
                     await _realtime.PublishAsync(pharmacyId, branchId, "PrescriptionUpdated", new { PrescriptionId = prescription.Id, prescription.Status });
                     await _realtime.PublishPharmacistDashboardChangedAsync(pharmacyId, branchId, new[] { "dispensing", "prescriptions", "inventory" });
+                    await _realtime.PublishPrescriptionQueueChangedAsync(pharmacyId, branchId, "prescription", prescription.Id, prescription.Status);
                 }
                 catch (Exception rtEx)
                 {
