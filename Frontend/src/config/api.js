@@ -1913,6 +1913,7 @@ export async function listMedicines(params = {}, options = {}) {
   let backendResponded = false
   try {
     const response = await request(`medicine${query.toString() ? `?${query}` : ''}`, {
+      cache: 'no-store',
       ...options,
       tenantBranchId: branchId,
       ...(isPharmacistCaller ? { authRole: 'pharmacist' } : {})
@@ -2075,17 +2076,28 @@ export async function getMedicine(id) {
   return normalizeMedicineRecord(response)
 }
 
-export async function updateMedicine(id, payload) {
-  const strId = String(id)
-  const currentLocal = readLocalMedicines()
-  const updatedLocal = currentLocal.map((m) => {
-    const mId = String(m?.id || m?._id || m?.medicineId || '')
-    return mId === strId ? normalizeMedicineRecord({ ...m, ...payload }) : m
+export function clearMedicineBatchCache(itemOrPayload = {}) {
+  const keys = medicineCacheKeys(itemOrPayload)
+  if (!keys.length) return
+  const cache = readMedicineCache()
+  let changed = false
+  keys.forEach((key) => {
+    if (!cache[key]) return
+    const nextEntry = { ...cache[key] }
+    delete nextEntry.expiryDate
+    delete nextEntry.ExpiryDate
+    delete nextEntry.manufactureDate
+    delete nextEntry.ManufactureDate
+    delete nextEntry.batchNumber
+    delete nextEntry.BatchNumber
+    cache[key] = nextEntry
+    changed = true
   })
-  writeLocalMedicines(updatedLocal)
-  saveMedicineToCache({ ...payload, id })
+  if (changed) writeMedicineCache(cache)
+}
 
-  // Use clean DTO matching UpdateMedicineDto
+export async function updateMedicine(id, payload) {
+  // Use clean DTO matching UpdateMedicineDto (catalogue fields only; batch/expiry updated via PUT /api/inventory/batches/{batchId})
   const cleanDto = cleanMedicineDto(payload)
 
   try {
@@ -2093,6 +2105,20 @@ export async function updateMedicine(id, payload) {
       method: 'PUT',
       body: JSON.stringify(cleanDto),
     })
+
+    const strId = String(id)
+    const catalogueOnly = {
+      ...cleanDto,
+      id,
+      ...(payload?.status ? { status: payload.status } : {}),
+    }
+    const currentLocal = readLocalMedicines()
+    const updatedLocal = currentLocal.map((m) => {
+      const mId = String(m?.id || m?._id || m?.medicineId || '')
+      return mId === strId ? normalizeMedicineRecord({ ...m, ...catalogueOnly }) : m
+    })
+    writeLocalMedicines(updatedLocal)
+    saveMedicineToCache({ ...catalogueOnly, id })
     return response || { success: true, message: 'Medicine updated successfully in database.' }
   } catch (error) {
     console.warn('Backend updateMedicine failed:', error.message)
@@ -2419,8 +2445,8 @@ export function getMedicineStock(medicineId) {
   return request(replacePathParams('inventory/{medicineId}', { medicineId }))
 }
 
-export function getMedicineBatches(medicineId) {
-  return request(replacePathParams('inventory/{medicineId}/batches', { medicineId }))
+export function getMedicineBatches(medicineId, options = {}) {
+  return request(replacePathParams('inventory/{medicineId}/batches', { medicineId }), { cache: 'no-store', ...options })
 }
 
 export function updateInventoryLevels(medicineId, payload) {
@@ -2451,8 +2477,36 @@ export function adjustInventoryWithReason(payload) {
   })
 }
 
-export function getInventoryBatch(batchId) {
-  return request(replacePathParams('inventory/batches/{batchId}', { batchId }))
+export function getInventoryBatch(batchId, options = {}) {
+  return request(replacePathParams('inventory/batches/{batchId}', { batchId }), { cache: 'no-store', ...options })
+}
+
+export function updateInventoryBatch(batchId, payload = {}, options = {}) {
+  const dto = {
+    purchasePrice: Number(payload.purchasePrice ?? payload.PurchasePrice ?? 0) || 0,
+    sellingPrice: Number(payload.sellingPrice ?? payload.SellingPrice ?? 0) || 0,
+    gst: Number(payload.gst ?? payload.GST ?? 0) || 0,
+    expiryDate: payload.expiryDate ?? payload.ExpiryDate,
+    ...(payload.manufactureDate || payload.ManufactureDate
+      ? { manufactureDate: payload.manufactureDate || payload.ManufactureDate }
+      : {}),
+    ...(payload.purchaseDate || payload.PurchaseDate
+      ? { purchaseDate: payload.purchaseDate || payload.PurchaseDate }
+      : {}),
+    ...(payload.supplierId !== undefined && payload.supplierId !== null && payload.supplierId !== ''
+      ? { supplierId: Number(payload.supplierId) }
+      : payload.SupplierId !== undefined && payload.SupplierId !== null && payload.SupplierId !== ''
+        ? { supplierId: Number(payload.SupplierId) }
+        : {}),
+    ...(payload.notes !== undefined || payload.Notes !== undefined
+      ? { notes: String(payload.notes ?? payload.Notes ?? '') }
+      : {}),
+  }
+  return request(replacePathParams('inventory/batches/{batchId}', { batchId }), {
+    ...options,
+    method: 'PUT',
+    body: JSON.stringify(apiPayload(dto)),
+  })
 }
 
 export function disposeInventoryBatch(batchId, payload) {
@@ -2470,12 +2524,12 @@ export function quarantineInventoryBatch(batchId, payload) {
 }
 
 export function getExpiredInventory(options = {}) {
-  return request('inventory/expired', { authRole: 'pharmacist', ...options })
+  return request('inventory/expired', { cache: 'no-store', authRole: 'pharmacist', ...options })
 }
 
 export function getNearExpiryInventoryDetails(params = {}, options = {}) {
   const query = typeof params === 'object' ? params : { days: params }
-  return request(`inventory/near-expiry-details${queryString(query)}`, { authRole: 'pharmacist', ...options })
+  return request(`inventory/near-expiry-details${queryString(query)}`, { cache: 'no-store', authRole: 'pharmacist', ...options })
 }
 
 export function getInventorySummary() {
@@ -4994,6 +5048,18 @@ export const notificationApis = {
   pharmacist: roleNotificationApi('pharmacist/notifications', 'pharmacist'),
 }
 
+export const getAdminSystemNotifications = (params = {}, options = {}) =>
+  request(`admin/notifications${queryString(params)}`, { authRole: 'pharmacyAdmin', ...options })
+
+export const getAdminSystemNotificationSummary = (options = {}) =>
+  request('admin/notifications/summary', { authRole: 'pharmacyAdmin', ...options })
+
+export const markAdminSystemNotificationRead = (id, options = {}) =>
+  request(replacePathParams('admin/notifications/{id}/read', { id }), { authRole: 'pharmacyAdmin', method: 'PATCH', ...options })
+
+export const markAllAdminSystemNotificationsRead = (options = {}) =>
+  request('admin/notifications/mark-all-read', { authRole: 'pharmacyAdmin', method: 'PATCH', ...options })
+
 export const getPharmacistNotifications = (params = {}, options = {}) =>
   notificationApis.pharmacist.list(params, options)
 
@@ -5019,7 +5085,7 @@ export const closePharmacyShift = (id, payload) => request(replacePathParams('ph
 export const createSupplierInvoice = (payload) => request('pharmacy/operations/supplier-invoices', { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
 export const splitBillPayment = (billId, payload) => request(replacePathParams('pharmacy/operations/bills/{billId}/split-payment', { billId }), { method: 'POST', body: JSON.stringify(apiPayload(payload)) })
 
-export const getInventoryStockDetails = (params = {}) => request(`inventory/stock-details${queryString(params)}`)
+export const getInventoryStockDetails = (params = {}, options = {}) => request(`inventory/stock-details${queryString(params)}`, { cache: 'no-store', ...options })
 
 export const createMedicineImportRow = (importId, payload) => request(replacePathParams('medicine-import/{importId}/rows', { importId }), { authRole: 'pharmacyAdmin', method: 'POST', body: JSON.stringify(apiPayload(payload)) })
 export const listMedicineImportRows = (importId) => request(replacePathParams('medicine-import/{importId}/rows', { importId }), { authRole: 'pharmacyAdmin' })
