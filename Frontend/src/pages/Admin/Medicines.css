@@ -842,3 +842,76 @@
   background: transparent;
   box-shadow: none;
 }
+
+.med-expiry-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.med-expiry-date-text {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.med-expiry-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.med-expiry-badge.is-green {
+  background: #f0fdf4;
+  color: #15803d;
+  border-color: #bbf7d0;
+}
+
+.med-expiry-badge.is-orange {
+  background: #fff7ed;
+  color: #c2410c;
+  border-color: #fed7aa;
+}
+
+.med-expiry-badge.is-orange-red {
+  background: #fef2f2;
+  color: #ea580c;
+  border-color: #fdba74;
+}
+
+.med-expiry-badge.is-red {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.med-expiry-badge.is-grey {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.med-expiry-batch-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--pms-muted, #64748b);
+}
+
+.med-summary-card.is-clickable {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.med-summary-card.is-clickable:hover,
+.med-summary-card.is-clickable.is-selected {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  border-color: var(--pms-accent, #0ea5a0);
+}

@@ -101,7 +101,15 @@ function SystemSettings() {
   const { showToast } = useToast()
   const language = useLanguage()
   const [settings, setSettings] = useState(getStoredLocalSettings)
-  const [tab, setTab] = useState('general')
+  const [tab, setTab] = useState(() => {
+    try {
+      const requested = new URLSearchParams(window?.location?.search || '').get('tab')
+      if (requested && ['general', 'email', 'sms', 'payment', 'language', 'logo'].includes(requested)) {
+        return requested
+      }
+    } catch { /* ignore query string parse errors */ }
+    return 'general'
+  })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -430,14 +438,22 @@ function SystemSettings() {
     setPendingLogo(null)
     setLogoError('')
     if (!silent) {
-      const msg = 'Application logo saved and updated in sidebar.'
+      const msg = 'Application logo saved and updated across Super Admin, landing, and login pages.'
       setFeedback(msg)
       showToast(msg, 'success')
     }
   }
 
   async function handleSaveLogo() {
-    if (!pendingLogo || logoBusy) return
+    if (logoBusy) return
+    if (!pendingLogo?.blob) {
+      const msg = savedLogo
+        ? 'Select a replacement logo image to update the current Super Admin logo.'
+        : 'Please upload a valid PNG, JPG, JPEG, SVG, or WEBP logo image before saving.'
+      setLogoError(msg)
+      showToast(msg, 'error')
+      return
+    }
     setLogoBusy(true)
     setLogoError('')
     try {
@@ -501,7 +517,7 @@ function SystemSettings() {
         <SettingsIcon name="logo" />
         <span>
           <strong id="settings-app-logo-title">Application Logo</strong>
-          <small>Customize the global brand logo displayed across public pages, login, and all dashboards.</small>
+          <small>Customize the brand logo displayed across the Super Admin Dashboard, landing pages, and login pages. Admin and Pharmacist dashboard logos remain unchanged.</small>
         </span>
       </div>
       <div className="settings-logo-card">
@@ -573,14 +589,14 @@ function SystemSettings() {
             >
               {hasCustomLogo ? 'Replace Logo' : 'Choose Logo'}
             </button>
-            {pendingLogo ? (
+            {(pendingLogo || tab === 'logo') ? (
               <button
                 type="button"
                 className="settings-logo-btn settings-logo-save"
                 disabled={logoBusy || saving}
                 onClick={handleSaveLogo}
               >
-                {logoBusy ? 'Saving...' : 'Save Logo'}
+                {logoBusy ? 'Saving...' : 'Save Logo Settings'}
               </button>
             ) : null}
             {hasCustomLogo ? (
@@ -611,9 +627,10 @@ function SystemSettings() {
         <SuperAdminTopbar onMenu={() => setSidebarOpen((value) => !value)} />
         <section className="settings-heading"><div><h1>System Settings</h1><span>Configure global pharmacy platform preferences.</span></div></section>
         <form className="settings-card" onSubmit={saveSettings}>
-          <nav className="settings-tabs" aria-label="Settings sections">{[['general', 'General Settings'], ['email', 'Email Settings'], ['sms', 'SMS Settings'], ['payment', 'Payment Settings'], ['language', 'Language']].map(([value, label]) => <button key={value} className={`${value} ${tab === value ? 'active' : ''}`} onClick={() => { setTab(value); setError(''); setFeedback('') }} type="button" aria-pressed={tab === value}><SettingsIcon name={value} />{label}</button>)}<span className="settings-live"><i />Live</span></nav>
+          <nav className="settings-tabs" aria-label="Settings sections">{[['general', 'General Settings'], ['email', 'Email Settings'], ['sms', 'SMS Settings'], ['payment', 'Payment Settings'], ['language', 'Language'], ['logo', 'Logo Settings']].map(([value, label]) => <button key={value} className={`${value} ${tab === value ? 'active' : ''}`} onClick={() => { setTab(value); setError(''); setFeedback('') }} type="button" aria-pressed={tab === value}><SettingsIcon name={value} />{label}</button>)}<span className="settings-live"><i />Live</span></nav>
           {loading ? <div className="settings-state">Loading current settings...</div> : <>
             {error ? <div className="settings-alert">{error}</div> : null}
+            {tab === 'logo' ? <div className="settings-form-grid">{applicationLogoSection}</div> : null}
             {tab === 'language' ? <div className="settings-language-panel"><h2>Language</h2><p>Choose the display language for Super Admin, Admin, and Pharmacist screens.</p><label className="settings-field"><span className="settings-field-label">Display Language</span><span className="settings-control"><select value={language} onChange={(event) => setLanguage(event.target.value)}>{LANGUAGES.map((option) => <option key={option.value} value={option.value} lang={option.value} translate="no">{option.label}</option>)}</select></span></label><p role="status">Language changes apply immediately and are saved in this browser.</p></div> : null}
             {tab === 'general' ? <div className="settings-form-grid">{field('App Name', 'appName', 'text', 'Enter application name')}{selectField('Timezone', 'timezone', ['Asia/Kolkata', 'UTC', 'America/New_York', 'Europe/London'])}{selectField('Currency', 'currency', ['INR', 'USD', 'EUR', 'GBP'])}{selectField('Status', 'status', ['Enabled', 'Disabled'])}{applicationLogoSection}{notesField}</div> : null}
             {tab === 'email' ? <div className="settings-form-grid">{field('Sender Name', 'senderName', 'text', 'Pharmacy System')}{field('From Email', 'senderEmail', 'email', 'notifications@example.com')}{field('SMTP Host', 'smtpHost', 'text', 'smtp.example.com')}{field('SMTP Port', 'smtpPort', 'number', '587')}{field('SMTP Username', 'smtpUsername', 'text', 'SMTP username')}{passwordField('SMTP Password', 'smtpPassword', 'SMTP password', showSmtpPassword, setShowSmtpPassword)}{selectField('Status', 'status', ['Enabled', 'Disabled'])}{notesField}</div> : null}
@@ -662,7 +679,7 @@ function SystemSettings() {
                  </>}
                </div>
              ) : null}
-             {tab !== 'language' ? <div className="settings-actions">{feedback ? <span className="settings-feedback">{feedback}</span> : null}<button type="submit" disabled={saving || (tab === 'payment' && (platformPaymentLoading || !platformPayment.cashfreeAppId.trim()))}><SettingsIcon name="save" />{saving ? 'Saving...' : tab === 'payment' ? 'Save Cashfree Settings' : 'Save Config'}</button></div> : null}
+             {tab !== 'language' && tab !== 'logo' ? <div className="settings-actions">{feedback ? <span className="settings-feedback">{feedback}</span> : null}<button type="submit" disabled={saving || (tab === 'payment' && (platformPaymentLoading || !platformPayment.cashfreeAppId.trim()))}><SettingsIcon name="save" />{saving ? 'Saving...' : tab === 'payment' ? 'Save Cashfree Settings' : 'Save Config'}</button></div> : (tab === 'logo' && feedback ? <div className="settings-actions"><span className="settings-feedback">{feedback}</span></div> : null)}
           </>}
         </form>
       </main>
