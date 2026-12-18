@@ -3,9 +3,13 @@ import { BrandingContext } from './useBranding'
 import {
   LOGO_META_STORAGE_KEY,
   LOGO_UPDATED_EVENT,
+  PHARMACY_LOGO_META_PREFIX,
+  PHARMACY_LOGO_UPDATED_EVENT,
   analyzeImageContentBounds,
   loadAppLogo,
+  loadPharmacyLogo,
   readStoredLogoMeta,
+  readStoredPharmacyLogoMeta,
   revalidateAppLogo,
 } from '../services/appLogoStorage'
 
@@ -42,10 +46,14 @@ const emptyLogoState = {
 export function BrandingProvider({ children }) {
   const [logoState, setLogoState] = useState(emptyLogoState)
   const [metricsState, setMetricsState] = useState({ url: '', data: null })
+  const [pharmacyLogoState, setPharmacyLogoState] = useState({ ...emptyLogoState, loading: false })
+  const [pharmacyMetricsState, setPharmacyMetricsState] = useState({ url: '', data: null })
   const [appName, setAppName] = useState(readStoredAppName)
 
   const objectUrlRef = useRef('')
   const pendingRevokeRef = useRef(null)
+  const pharmacyUrlRef = useRef('')
+  const pharmacyPendingRevokeRef = useRef(null)
   const lastRevalidateAtRef = useRef(0)
 
   const applyRecord = useCallback((record) => {
@@ -87,6 +95,44 @@ export function BrandingProvider({ children }) {
     })
   }, [])
 
+  const applyPharmacyRecord = useCallback((record) => {
+    const meta = readStoredPharmacyLogoMeta()
+    if (record?.blob && meta?.hasCustomLogo !== false) {
+      const nextUrl = URL.createObjectURL(record.blob)
+      const previousUrl = pharmacyUrlRef.current
+      pharmacyUrlRef.current = nextUrl
+      if (previousUrl && previousUrl !== nextUrl) {
+        const timer = window.setTimeout(() => {
+          try { URL.revokeObjectURL(previousUrl) } catch { /* ignore revoke failure */ }
+        }, 200)
+        pharmacyPendingRevokeRef.current = timer
+      }
+      setPharmacyLogoState({
+        url: nextUrl,
+        fileName: record.fileName || meta?.fileName || 'pharmacy-logo',
+        mimeType: record.mimeType || meta?.mimeType || '',
+        size: Number(record.size || meta?.size || record.blob?.size || 0),
+        width: Number(record.width || meta?.width || 0),
+        height: Number(record.height || meta?.height || 0),
+        updatedAt: record.updatedAt || meta?.updatedAt || '',
+        version: record.signature || meta?.version || record.updatedAt || '',
+        loading: false,
+        failed: false,
+      })
+      return
+    }
+
+    const previousUrl = pharmacyUrlRef.current
+    pharmacyUrlRef.current = ''
+    if (previousUrl) {
+      try { URL.revokeObjectURL(previousUrl) } catch { /* ignore revoke failure */ }
+    }
+    setPharmacyLogoState({
+      ...emptyLogoState,
+      loading: false,
+    })
+  }, [])
+
   const syncLogoFromStorage = useCallback(async ({ revalidate = false } = {}) => {
     try {
       const record = await loadAppLogo()
@@ -101,14 +147,34 @@ export function BrandingProvider({ children }) {
     }
   }, [applyRecord])
 
+  const syncPharmacyLogoFromStorage = useCallback(async () => {
+    try {
+      const record = await loadPharmacyLogo()
+      applyPharmacyRecord(record)
+    } catch {
+      setPharmacyLogoState((prev) => ({ ...prev, loading: false }))
+    }
+  }, [applyPharmacyRecord])
+
   useEffect(() => {
     let active = true
     ;(async () => {
-      await syncLogoFromStorage({ revalidate: true })
+      await Promise.all([
+        syncLogoFromStorage({ revalidate: true }),
+        syncPharmacyLogoFromStorage(),
+      ])
     })()
 
     function handleLogoChanged() {
       if (active) syncLogoFromStorage({ revalidate: false })
+    }
+
+    function handlePharmacyLogoChanged() {
+      if (active) syncPharmacyLogoFromStorage()
+    }
+
+    function handleAuthStateChanged() {
+      if (active) syncPharmacyLogoFromStorage()
     }
 
     function handleAppNameChanged(event) {
@@ -128,6 +194,15 @@ export function BrandingProvider({ children }) {
       if (!event?.key || event.key === LOGO_META_STORAGE_KEY) {
         syncLogoFromStorage({ revalidate: false })
       }
+      if (
+        !event?.key ||
+        event.key.startsWith(PHARMACY_LOGO_META_PREFIX) ||
+        event.key === 'workingPharmacyId' ||
+        event.key === 'pharmacyAdminAssignment' ||
+        event.key === 'pharmacistAssignment'
+      ) {
+        syncPharmacyLogoFromStorage()
+      }
       if (!event?.key || event.key === 'pms_app_name' || event.key === 'pms_system_settings') {
         setAppName(readStoredAppName())
       }
@@ -141,6 +216,10 @@ export function BrandingProvider({ children }) {
     }
 
     window.addEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+    window.addEventListener(PHARMACY_LOGO_UPDATED_EVENT, handlePharmacyLogoChanged)
+    window.addEventListener('pms:auth-login', handleAuthStateChanged)
+    window.addEventListener('pms:auth-logout', handleAuthStateChanged)
+    window.addEventListener('pms:pharmacy-settings-updated', handlePharmacyLogoChanged)
     window.addEventListener('pms:settings-updated', handleAppNameChanged)
     window.addEventListener('pms:appname-changed', handleAppNameChanged)
     window.addEventListener('storage', handleStorage)
@@ -149,22 +228,36 @@ export function BrandingProvider({ children }) {
     return () => {
       active = false
       window.removeEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
+      window.removeEventListener(PHARMACY_LOGO_UPDATED_EVENT, handlePharmacyLogoChanged)
+      window.removeEventListener('pms:auth-login', handleAuthStateChanged)
+      window.removeEventListener('pms:auth-logout', handleAuthStateChanged)
+      window.removeEventListener('pms:pharmacy-settings-updated', handlePharmacyLogoChanged)
       window.removeEventListener('pms:settings-updated', handleAppNameChanged)
       window.removeEventListener('pms:appname-changed', handleAppNameChanged)
       window.removeEventListener('storage', handleStorage)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
-      if (pendingRevokeRef.current) {
-        window.clearTimeout(pendingRevokeRef.current)
-      }
+      if (pendingRevokeRef.current) window.clearTimeout(pendingRevokeRef.current)
+      if (pharmacyPendingRevokeRef.current) window.clearTimeout(pharmacyPendingRevokeRef.current)
       if (objectUrlRef.current) {
         try { URL.revokeObjectURL(objectUrlRef.current) } catch { /* ignore revoke failure */ }
         objectUrlRef.current = ''
       }
+      if (pharmacyUrlRef.current) {
+        try { URL.revokeObjectURL(pharmacyUrlRef.current) } catch { /* ignore revoke failure */ }
+        pharmacyUrlRef.current = ''
+      }
     }
-  }, [applyRecord, syncLogoFromStorage])
+  }, [syncLogoFromStorage, syncPharmacyLogoFromStorage])
 
   const markLogoFailed = useCallback((failedUrl) => {
     setLogoState((prev) => {
+      if (!prev.url || (failedUrl && prev.url !== failedUrl)) return prev
+      return { ...prev, failed: true }
+    })
+  }, [])
+
+  const markPharmacyLogoFailed = useCallback((failedUrl) => {
+    setPharmacyLogoState((prev) => {
       if (!prev.url || (failedUrl && prev.url !== failedUrl)) return prev
       return { ...prev, failed: true }
     })
@@ -182,6 +275,18 @@ export function BrandingProvider({ children }) {
     })
   }, [logoState.height, logoState.width])
 
+  const recordPharmacyLogoImageLoad = useCallback((url, imgElement) => {
+    if (!url || !imgElement) return
+    setPharmacyMetricsState((prev) => {
+      if (prev.url === url && prev.data) return prev
+      const bounds = analyzeImageContentBounds(imgElement, {
+        fallbackWidth: pharmacyLogoState.width,
+        fallbackHeight: pharmacyLogoState.height,
+      })
+      return { url, data: bounds }
+    })
+  }, [pharmacyLogoState.height, pharmacyLogoState.width])
+
   const refreshBranding = useCallback(
     () => syncLogoFromStorage({ revalidate: true }),
     [syncLogoFromStorage]
@@ -193,6 +298,12 @@ export function BrandingProvider({ children }) {
       metricsState.url === logoState.url && metricsState.data
         ? metricsState.data
         : { naturalWidth: logoState.width, naturalHeight: logoState.height }
+
+    const hasCustomPharmacyLogo = Boolean(pharmacyLogoState.url) && !pharmacyLogoState.failed
+    const activePharmacyMetrics =
+      pharmacyMetricsState.url === pharmacyLogoState.url && pharmacyMetricsState.data
+        ? pharmacyMetricsState.data
+        : { naturalWidth: pharmacyLogoState.width, naturalHeight: pharmacyLogoState.height }
 
     return {
       logoUrl: logoState.url,
@@ -211,8 +322,37 @@ export function BrandingProvider({ children }) {
       markLogoFailed,
       recordLogoImageLoad,
       refreshBranding,
+      syncPharmacyLogo: syncPharmacyLogoFromStorage,
+      pharmacyLogo: {
+        url: pharmacyLogoState.url,
+        fileName: pharmacyLogoState.fileName,
+        mimeType: pharmacyLogoState.mimeType,
+        size: pharmacyLogoState.size,
+        width: pharmacyLogoState.width,
+        height: pharmacyLogoState.height,
+        updatedAt: pharmacyLogoState.updatedAt,
+        version: pharmacyLogoState.version,
+        loading: pharmacyLogoState.loading,
+        failed: pharmacyLogoState.failed,
+        hasCustomLogo: hasCustomPharmacyLogo,
+        activeMetrics: activePharmacyMetrics,
+        markFailed: markPharmacyLogoFailed,
+        recordImageLoad: recordPharmacyLogoImageLoad,
+      },
     }
-  }, [appName, logoState, markLogoFailed, metricsState, recordLogoImageLoad, refreshBranding])
+  }, [
+    appName,
+    logoState,
+    markLogoFailed,
+    markPharmacyLogoFailed,
+    metricsState,
+    pharmacyLogoState,
+    pharmacyMetricsState,
+    recordLogoImageLoad,
+    recordPharmacyLogoImageLoad,
+    refreshBranding,
+    syncPharmacyLogoFromStorage,
+  ])
 
   return (
     <BrandingContext.Provider value={value}>

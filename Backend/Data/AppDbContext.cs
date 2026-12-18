@@ -155,6 +155,7 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<PharmacyCapturePairing> PharmacyCapturePairings { get; set; }
     public DbSet<PharmacyPrescriptionCaptureSession> PharmacyPrescriptionCaptureSessions { get; set; }
     public DbSet<PharmacyCaptureEventOutbox> PharmacyCaptureEventOutboxes { get; set; }
+    public DbSet<PharmacyOperationIdempotency> PharmacyOperationIdempotencies { get; set; }
 
     // =====================================================
     // MODEL CONFIGURATION
@@ -487,11 +488,15 @@ public DbSet<Branch> Branches { get; set; }
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
             .IsRowVersion();
+            .ValueGeneratedOnAddOrUpdate()
+            .IsConcurrencyToken();
 
         modelBuilder.Entity<MedicineBatch>()
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
             .IsRowVersion();
+            .ValueGeneratedOnAddOrUpdate()
+            .IsConcurrencyToken();
 
         modelBuilder.Entity<MedicineBatch>()
             .HasOne(x => x.Inventory)
@@ -1220,6 +1225,12 @@ public DbSet<Branch> Branches { get; set; }
         {
             e.HasIndex(x => x.EventId).IsUnique();
             e.HasIndex(x => new { x.DispatchedAt, x.Id });
+        });
+
+        modelBuilder.Entity<PharmacyOperationIdempotency>(e =>
+        {
+            e.HasIndex(x => new { x.Operation, x.PharmacyId, x.BranchId, x.UserId, x.IdempotencyKey }).IsUnique();
+            e.HasIndex(x => new { x.Operation, x.TargetId });
         });
     }
 }

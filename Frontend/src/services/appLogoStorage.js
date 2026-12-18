@@ -717,3 +717,167 @@ export async function removeAppLogo() {
     // Keep local removal if backend is unreachable or offline.
   }
 }
+
+// ============================================================================
+// Pharmacy-Scoped Custom Logo (Admin & Pharmacist Dashboards Only — Frontend)
+// ============================================================================
+
+export const PHARMACY_LOGO_META_PREFIX = 'pms_pharmacy_logo_meta_'
+export const PHARMACY_LOGO_UPDATED_EVENT = 'pms:pharmacy-logo-changed'
+
+function readJsonStore(key) {
+  try {
+    const raw = sessionStorage.getItem(key) || localStorage.getItem(key)
+    if (!raw) return null
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function readStringStore(key) {
+  try {
+    return sessionStorage.getItem(key) || localStorage.getItem(key) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function resolveActivePharmacyScope(explicitPharmacyId) {
+  if (explicitPharmacyId !== undefined && explicitPharmacyId !== null && String(explicitPharmacyId).trim()) {
+    return String(explicitPharmacyId).trim()
+  }
+
+  const pathname = typeof window !== 'undefined' ? String(window.location?.pathname || '').toLowerCase() : ''
+  const pharmAssign = readJsonStore('pharmacistAssignment')
+  const pharmUser = readJsonStore('pharmacistUser')
+  const adminAssign = readJsonStore('pharmacyAdminAssignment')
+  const adminUser = readJsonStore('pharmacyAdminUser')
+  const workingId = readStringStore('workingPharmacyId')
+
+  const pickId = (obj) => obj?.pharmacyId ?? obj?.PharmacyId ?? obj?.pharmacy?.id ?? obj?.pharmacy?.Id ?? ''
+  const pharmacistId = String(pickId(pharmAssign) || pickId(pharmUser) || '').trim()
+  const adminId = String(pickId(adminAssign) || pickId(adminUser) || '').trim()
+  const fallbackWorking = String(workingId || '').trim()
+
+  const candidate = pathname.startsWith('/pharmacist')
+    ? (pharmacistId || fallbackWorking || adminId)
+    : (adminId || fallbackWorking || pharmacistId)
+
+  return candidate || 'default'
+}
+
+export function getPharmacyLogoRecordKey(scopeId = resolveActivePharmacyScope()) {
+  return `pharmacy-logo-${scopeId}`
+}
+
+export function getPharmacyLogoMetaKey(scopeId = resolveActivePharmacyScope()) {
+  return `${PHARMACY_LOGO_META_PREFIX}${scopeId}`
+}
+
+export function readStoredPharmacyLogoMeta(explicitScope) {
+  try {
+    const metaKey = getPharmacyLogoMetaKey(resolveActivePharmacyScope(explicitScope))
+    const raw = localStorage.getItem(metaKey) || sessionStorage.getItem(metaKey)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || !parsed.hasCustomLogo) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeStoredPharmacyLogoMeta(scopeId, meta) {
+  const metaKey = getPharmacyLogoMetaKey(scopeId)
+  try {
+    if (meta) {
+      const serialized = JSON.stringify(meta)
+      localStorage.setItem(metaKey, serialized)
+      sessionStorage.setItem(metaKey, serialized)
+    } else {
+      localStorage.removeItem(metaKey)
+      sessionStorage.removeItem(metaKey)
+    }
+  } catch { /* ignore storage quota errors */ }
+}
+
+function broadcastPharmacyLogoChange(meta) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(PHARMACY_LOGO_UPDATED_EVENT, { detail: meta }))
+  }
+}
+
+export async function savePharmacyLogo(preparedLogo, explicitScope) {
+  if (!preparedLogo?.blob) {
+    throw new Error('No valid logo image selected.')
+  }
+  const scopeId = resolveActivePharmacyScope(explicitScope)
+  const recordKey = getPharmacyLogoRecordKey(scopeId)
+  const updatedAt = new Date().toISOString()
+  const signature = await computeBlobSignature(preparedLogo.blob)
+
+  const record = {
+    key: recordKey,
+    scopeId,
+    blob: preparedLogo.blob,
+    fileName: preparedLogo.fileName,
+    mimeType: preparedLogo.mimeType,
+    size: preparedLogo.size,
+    width: preparedLogo.width || 0,
+    height: preparedLogo.height || 0,
+    updatedAt,
+    signature,
+  }
+
+  await runLogoTransaction('readwrite', (store) => store.put(record))
+  const meta = {
+    hasCustomLogo: true,
+    scopeId,
+    fileName: record.fileName,
+    mimeType: record.mimeType,
+    size: record.size,
+    width: record.width,
+    height: record.height,
+    updatedAt,
+    version: signature || updatedAt,
+  }
+  writeStoredPharmacyLogoMeta(scopeId, meta)
+  broadcastPharmacyLogoChange(meta)
+  return record
+}
+
+export async function loadPharmacyLogo(explicitScope) {
+  const scopeId = resolveActivePharmacyScope(explicitScope)
+  const recordKey = getPharmacyLogoRecordKey(scopeId)
+  const meta = readStoredPharmacyLogoMeta(scopeId)
+  if (meta === null) {
+    try {
+      const existing = await runLogoTransaction('readonly', (store) => store.get(recordKey))
+      if (existing && existing.blob) {
+        return existing
+      }
+    } catch { /* ignore IndexedDB read errors */ }
+    return null
+  }
+
+  try {
+    const record = await runLogoTransaction('readonly', (store) => store.get(recordKey))
+    if (record && record.blob) {
+      return record
+    }
+  } catch { /* ignore IndexedDB read errors */ }
+
+  writeStoredPharmacyLogoMeta(scopeId, null)
+  return null
+}
+
+export async function removePharmacyLogo(explicitScope) {
+  const scopeId = resolveActivePharmacyScope(explicitScope)
+  const recordKey = getPharmacyLogoRecordKey(scopeId)
+  try {
+    await runLogoTransaction('readwrite', (store) => store.delete(recordKey))
+  } catch { /* ignore IndexedDB delete errors */ }
+  writeStoredPharmacyLogoMeta(scopeId, null)
+  broadcastPharmacyLogoChange({ hasCustomLogo: false, scopeId })
+}

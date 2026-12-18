@@ -283,8 +283,8 @@ for (const browserInfo of browsers) {
       await guest.cmd('Page.navigate', { url: `${baseUrl}/login` })
       await guest.waitFor("document.querySelector('.auth-brand-mark svg') && document.querySelector('.auth-logo svg')")
 
-      // Test 2: Super Admin uploads PNG Logo #1 (120x120)
-      await admin.cmd('Page.navigate', { url: `${baseUrl}/super-admin/system-settings` })
+      // Test 2: Super Admin opens Logo Settings tab & uploads PNG Logo #1 (120x120)
+      await admin.cmd('Page.navigate', { url: `${baseUrl}/super-admin/system-settings?tab=logo` })
       await admin.waitFor("document.querySelector('#settings-app-logo-title')")
       await admin.evaluate(`(async () => {
         const c = document.createElement('canvas'); c.width = 120; c.height = 120;
@@ -297,12 +297,12 @@ for (const browserInfo of browsers) {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       })()`)
-      await admin.waitFor("document.querySelector('.settings-logo-save')")
+      await admin.waitFor("document.querySelector('.settings-logo-badge.is-pending') && document.querySelector('.settings-logo-save')")
       await admin.evaluate("document.querySelector('.settings-logo-save').click()")
       await admin.waitFor("document.querySelector('.settings-logo-badge.is-saved') && document.querySelector('.super-admin-brand-mark img')")
 
-      // Verify Auth pages immediately in Admin session too (before switching user profile)
-      for (const route of ['/', '/request-demo', '/plan-inquiry', '/accept-invitation', '/forgot-password', '/verify-otp', '/reset-password', '/login', '/admin/dashboard', '/pharmacist/dashboard']) {
+      // Verify Super Admin, Public Landing & Auth/Login pages show Logo #1 while Admin & Pharmacist remain UNCHANGED!
+      for (const route of ['/', '/request-demo', '/plan-inquiry', '/accept-invitation', '/forgot-password', '/verify-otp', '/reset-password', '/login', '/super-admin/dashboard', '/admin/dashboard', '/pharmacist/dashboard']) {
         await admin.cmd('Page.navigate', { url: `${baseUrl}${route}` })
         if (route === '/') {
           await admin.waitFor("document.querySelectorAll('.pms-logo-mark img').length === 2")
@@ -310,8 +310,10 @@ for (const browserInfo of browsers) {
           await admin.waitFor("document.querySelector('.auth-brand-mark img') && document.querySelector('.auth-logo img')")
         } else if (route === '/forgot-password' || route === '/verify-otp' || route === '/reset-password') {
           await admin.waitFor("document.querySelector('.auth-logo img')")
+        } else if (route === '/super-admin/dashboard') {
+          await admin.waitFor("document.querySelector('.super-admin-brand-mark img')")
         } else if (route === '/admin/dashboard' || route === '/pharmacist/dashboard') {
-          await admin.waitFor("document.querySelector('.branch-admin-brand-mark img')")
+          await admin.waitFor("document.querySelector('.branch-admin-brand-mark svg') && !document.querySelector('.branch-admin-brand-mark img')")
         } else {
           await admin.waitFor("document.querySelector('.pms-logo-mark img')")
         }
@@ -352,7 +354,7 @@ for (const browserInfo of browsers) {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       })()`)
-      await admin.waitFor("document.querySelector('.settings-logo-save')")
+      await admin.waitFor("document.querySelector('.settings-logo-badge.is-pending') && document.querySelector('.settings-logo-save')")
       await admin.evaluate("document.querySelector('.settings-logo-save').click()")
       await admin.waitFor("document.querySelector('.super-admin-brand-mark img')?.alt.includes('brand-v2-wide.webp')")
 
