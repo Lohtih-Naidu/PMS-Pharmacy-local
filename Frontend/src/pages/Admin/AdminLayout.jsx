@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Navigate } from 'react-router-dom'
 import UserProfileMenu from '../../components/UserProfileMenu'
 import ThemeToggle from '../../components/ThemeToggle'
 import NotificationBell from '../../components/NotificationBell'
@@ -187,6 +188,10 @@ function AdminLayout({ activeLabel, title, subtitle, headerAction, children }) {
       const shell = document.querySelector('.branch-admin-page')
       if (shell) shell.classList.toggle('sidebar-collapsed')
     }
+  }
+
+  if (activeLabel === 'Roles & Permissions' && !hasPermission(permissions, activeLabel, 'view')) {
+    return <Navigate to="/admin/dashboard" replace />
   }
 
   return (

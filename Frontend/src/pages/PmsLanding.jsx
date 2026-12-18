@@ -21,9 +21,6 @@ const roles = [
   ['♕', 'Super Admin', 'Platform oversight, branches, roles, settings, and reports.'],
   ['⚙', 'Admin', 'Day-to-day operations, users, and configuration.'],
   ['♙', 'Pharmacist', 'Prescription review, medicine validation, and dispensing.'],
-  ['₹', 'Billing Staff', 'Billing, payments, and transaction records.'],
-  ['▣', 'Inventory Staff', 'Stock entry, movement, expiry, and replenishment.'],
-  ['▤', 'Branch Manager', 'Branch operations, staff, inventory, and reports.'],
 ]
 
 const testimonials = [

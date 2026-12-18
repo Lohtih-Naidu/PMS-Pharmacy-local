@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { reportRows, reportDateDefaults, validateReportDates } from '../reportData'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   exportSuperAdminRevenueExcel,
   exportSuperAdminRevenuePdf,
@@ -28,13 +29,7 @@ function numeric(value) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function recordsFrom(response) {
-  if (Array.isArray(response)) return response
-  return ['data', 'items', 'results', 'reports', 'rows', 'records'].reduce(
-    (records, key) => records.length ? records : (Array.isArray(response?.[key]) ? response[key] : []),
-    []
-  )
-}
+const recordsFrom = reportRows
 
 function unwrapList(response, preferredKey) {
   const body = response?.data ?? response
@@ -59,7 +54,7 @@ function getAdminName(admin) {
 }
 
 function getPharmacyName(pharmacy) {
-  if (!pharmacy) return 'All Branches'
+  if (!pharmacy) return 'All Pharmacies'
   return pharmacy.pharmacyName || pharmacy.name || pharmacy.branchName || `Branch ${pharmacy.id || ''}`
 }
 
@@ -73,7 +68,7 @@ function normalize(item, index, adminOptions = [], pharmacyOptions = []) {
   if (!admin) admin = 'Unassigned'
 
   const pharmacyId = valueOf(item, ['pharmacyId', 'PharmacyId', 'branchId', 'BranchId', 'hospitalId'])
-  let branch = valueOf(item, ['branchName', 'branch', 'pharmacyName', 'name'], '')
+  let branch = valueOf(item, ['pharmacyName', 'PharmacyName', 'branchName', 'branch', 'name'], '')
   if (!branch && pharmacyId && pharmacyOptions.length) {
     const matched = pharmacyOptions.find((p) => String(getOptionId(p)) === String(pharmacyId))
     if (matched) branch = getPharmacyName(matched)
@@ -84,7 +79,7 @@ function normalize(item, index, adminOptions = [], pharmacyOptions = []) {
   const sales = numeric(valueOf(item, ['sales', 'salesAmount', 'totalSales', 'saleAmount']))
   const prescriptions = numeric(valueOf(item, ['prescriptions', 'prescriptionCount', 'totalPrescriptions', 'orders', 'orderCount']))
   const gst = numeric(valueOf(item, ['gst', 'gstAmount', 'totalGst', 'tax']))
-  const revenue = numeric(valueOf(item, ['totalRevenue', 'revenue', 'amount', 'netRevenue', 'total'])) || (sales + gst)
+  const revenue = numeric(valueOf(item, ['totalRevenue', 'revenue', 'amount', 'netRevenue', 'total']))
   const performanceVal = valueOf(item, ['branchPerformance', 'performance', 'performanceScore'])
   const performance = performanceVal !== '' && performanceVal !== null ? numeric(performanceVal) : null
 
@@ -105,12 +100,6 @@ function normalize(item, index, adminOptions = [], pharmacyOptions = []) {
   }
 }
 
-function displayDate(value) {
-  if (!value) return 'Unknown'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? String(value).slice(0, 10) : parsed.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
-}
-
 function Icon({ children }) {
   return <svg className="reports-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">{children}</svg>
 }
@@ -123,8 +112,8 @@ function Reports() {
   const [adminFilter, setAdminFilter] = useState('')
   const [branchFilter, setBranchFilter] = useState('')
   const [activeTab, setActiveTab] = useState('Revenue Report')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [startDate, setStartDate] = useState(() => reportDateDefaults().from)
+  const [endDate, setEndDate] = useState(() => reportDateDefaults().to)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -133,52 +122,52 @@ function Reports() {
   const [pharmacyOptions, setPharmacyOptions] = useState([])
   const [optionsLoading, setOptionsLoading] = useState(false)
 
-  const initialLoadRef = useRef(false)
+  const requestRef = useRef(0)
+  const inFlightRef = useRef(false)
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [exporting, setExporting] = useState(false)
+  const [optionsError, setOptionsError] = useState('')
 
   async function loadOptions() {
     setOptionsLoading(true)
+    setOptionsError('')
     try {
       const [adminsRes, pharmaciesRes] = await Promise.all([
-        listPharmacyAdmins({ page: 1, pageSize: 100 }).catch(() => []),
-        getSuperAdminPharmacies({ page: 1, pageSize: 100 }).catch(() => []),
+        listPharmacyAdmins({ page: 1, pageSize: 100 }),
+        getSuperAdminPharmacies({ page: 1, pageSize: 100 }),
       ])
       setAdminOptions(unwrapList(adminsRes, 'admins'))
       setPharmacyOptions(unwrapList(pharmaciesRes, 'pharmacies'))
     } catch (err) {
-      console.warn('Failed to load filter options:', err)
+      setOptionsError(err.message || 'Filter options could not be loaded.')
     } finally {
       setOptionsLoading(false)
     }
   }
 
-  async function loadReport(branchOverride) {
+  const loadReport = useCallback(async (background = false) => {
+    if (background && inFlightRef.current) return
+    const requestId = ++requestRef.current
+    inFlightRef.current = true
     setLoading(true)
-    setError(null)
     try {
-      const activeBranch = branchOverride !== undefined ? branchOverride : branchFilter
-      const params = {
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        pharmacyId: activeBranch || undefined,
-      }
-      const response = await getSuperAdminRevenueReport(params)
-      const list = recordsFrom(response).map((item, idx) => normalize(item, idx, adminOptions, pharmacyOptions))
-      setRecords(list)
+      validateReportDates(startDate, endDate)
+      const response = await getSuperAdminRevenueReport({ startDate, endDate, pharmacyId: branchFilter || undefined })
+      if (requestId !== requestRef.current) return
+      setRecords(recordsFrom(response).map((item, idx) => normalize(item, idx)))
+      setError(null)
+      setLastUpdated(new Date())
     } catch (err) {
-      setError(err?.message || 'Failed to load pharmacy reports. Please check your connection and try again.')
+      if (requestId !== requestRef.current) return
+      setError(err?.message || 'Failed to load pharmacy reports.')
       setRecords([])
     } finally {
-      setLoading(false)
+      if (requestId === requestRef.current) { setLoading(false); inFlightRef.current = false }
     }
-  }
+  }, [startDate, endDate, branchFilter])
 
-  useEffect(() => {
-    if (!initialLoadRef.current) {
-      initialLoadRef.current = true
-      loadOptions()
-      loadReport('')
-    }
-  }, [])
+  useEffect(() => { const timer = setTimeout(loadOptions, 0); return () => clearTimeout(timer) }, [])
+  useEffect(() => { const timer = setTimeout(loadReport, 150); return () => { clearTimeout(timer); requestRef.current += 1; inFlightRef.current = false } }, [loadReport])
 
   const filteredRecords = useMemo(() => records.filter((record) => {
     const text = [record.admin, record.branch, record.revenue, record.sales, record.status].join(' ').toLowerCase()
@@ -195,11 +184,11 @@ function Reports() {
     const adminQuery = adminFilter.trim().toLowerCase()
     const matchesAdmin = !adminQuery ||
       String(record.adminId || '').toLowerCase() === adminQuery ||
-      String(record.admin || '').toLowerCase() === adminQuery
+      String(record.admin || '').toLowerCase().includes(adminQuery)
     const branchQuery = branchFilter.trim().toLowerCase()
     const matchesBranch = !branchQuery ||
       String(record.pharmacyId || '').toLowerCase() === branchQuery ||
-      String(record.branch || '').toLowerCase() === branchQuery
+      String(record.branch || '').toLowerCase().includes(branchQuery)
     return matchesQuery && matchesStart && matchesEnd && matchesStatus && matchesAdmin && matchesBranch
   }), [endDate, filter, deferredQuery, records, startDate, adminFilter, branchFilter])
 
@@ -209,33 +198,33 @@ function Reports() {
     const purchases = filteredRecords.reduce((sum, record) => sum + record.purchases, 0)
     const prescriptions = filteredRecords.reduce((sum, record) => sum + record.prescriptions, 0)
     const gst = filteredRecords.reduce((sum, record) => sum + record.gst, 0)
-    const branchCount = new Set(filteredRecords.map((record) => record.branch)).size
+    const branchCount = new Set(filteredRecords.map((record) => record.pharmacyId || record.branch)).size
     const scored = filteredRecords.filter((record) => record.performance !== null)
-    const performance = scored.length ? scored.reduce((sum, record) => sum + record.performance, 0) / scored.length : 0
+    const performance = scored.length ? scored.reduce((sum, record) => sum + record.performance, 0) / scored.length : null
     const maximum = Math.max(...filteredRecords.map((record) => record.revenue), 0)
-    const sortedByPerf = [...filteredRecords].sort((a, b) => (b.performance ?? 0) - (a.performance ?? 0))
+    const sortedByPerf = [...scored].sort((a, b) => (b.performance ?? 0) - (a.performance ?? 0))
     const topBranch = sortedByPerf[0]?.branch || '-'
     return { revenue, sales, purchases, prescriptions, gst, branchCount, performance, maximum, topBranch }
   }, [filteredRecords])
 
-  const timeline = useMemo(() => {
-    const grouped = new Map()
-    filteredRecords.forEach((record) => grouped.set(record.date || record.branch, (grouped.get(record.date || record.branch) || 0) + record.revenue))
-    return [...grouped.entries()].slice(-8)
-  }, [filteredRecords])
-
   const branches = useMemo(() => {
     const grouped = new Map()
-    filteredRecords.forEach((record) => grouped.set(record.branch, (grouped.get(record.branch) || 0) + record.revenue))
-    return [...grouped.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
+    filteredRecords.forEach((record) => {
+      const key = record.pharmacyId ? `${record.branch} (#${record.pharmacyId})` : record.branch
+      grouped.set(key, (grouped.get(key) || 0) + record.revenue)
+    })
+    return [...grouped.entries()].sort((a, b) => b[1] - a[1])
   }, [filteredRecords])
 
+  const timeline = branches.slice(0, 8)
+
   async function exportReport(type) {
-    if (type === 'PDF') {
-      await exportSuperAdminRevenuePdf(filteredRecords)
-    } else {
-      await exportSuperAdminRevenueExcel(filteredRecords)
-    }
+    setExporting(true)
+    try {
+      if (type === 'PDF') await exportSuperAdminRevenuePdf(filteredRecords)
+      else await exportSuperAdminRevenueExcel(filteredRecords)
+    } catch (err) { setError(err.message || 'Could not export report.') }
+    finally { setExporting(false) }
   }
 
   return (
@@ -247,20 +236,22 @@ function Reports() {
           <div>
             <p className="super-admin-eyebrow">Super Admin</p>
             <h1>Pharmacy Reports</h1>
-            <p>Sales, revenue, and performance reports across all pharmacy branches.</p>
+            <p>Sales, revenue, and performance reports across all pharmacies.</p>
           </div>
           <div className="reports-actions">
-            <button type="button" onClick={() => exportReport('PDF')}>
+            <button type="button" disabled={loading || exporting || !!error || !filteredRecords.length} onClick={() => exportReport('PDF')}>
               <Icon><path d="M6 3h9l3 3v15H6zM15 3v4h4M9 13h6M9 17h4" /></Icon>
               Export PDF
             </button>
-            <button className="reports-primary" type="button" onClick={() => exportReport('Excel')}>
+            <button className="reports-primary" type="button" disabled={loading || exporting || !!error || !filteredRecords.length} onClick={() => exportReport('Excel')}>
               <Icon><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5" /></Icon>
               Export Excel
             </button>
           </div>
         </section>
 
+        <p role="status">{loading ? 'Refreshing server reports...' : lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString('en-IN')}` : 'Waiting for server data'}</p>
+        {optionsError && <p role="alert">{optionsError} <button type="button" onClick={loadOptions}>Retry filters</button></p>}
         {error && (
           <div className="reports-error" role="alert">
             <span>{error}</span>
@@ -274,7 +265,7 @@ function Reports() {
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search reports by admin, branch, revenue, or status..."
+              placeholder="Search reports by admin, pharmacy, revenue, or status..."
             />
           </label>
 
@@ -282,10 +273,10 @@ function Reports() {
             value={adminFilter}
             onChange={(event) => setAdminFilter(event.target.value)}
             aria-label="Filter by admin"
-            className="reports-select-admin"
+            disabled={optionsLoading} className="reports-select-admin"
           >
             <option value="">All Admins</option>
-            {adminOptions.map((admin) => {
+            {[...new Map([...records.map(r => ({ id: r.adminId, name: r.admin })), ...adminOptions].filter(a => getOptionId(a)).map(a => [getOptionId(a), a])).values()].map((admin) => {
               const id = getOptionId(admin)
               const name = getAdminName(admin)
               return <option key={id || name} value={id || name}>{name}</option>
@@ -295,11 +286,11 @@ function Reports() {
           <select
             value={branchFilter}
             onChange={(event) => setBranchFilter(event.target.value)}
-            aria-label="Filter by branch"
-            className="reports-select-branch"
+            aria-label="Filter by pharmacy"
+            disabled={optionsLoading} className="reports-select-branch"
           >
-            <option value="">All Branches</option>
-            {pharmacyOptions.map((pharmacy) => {
+            <option value="">All Pharmacies</option>
+            {[...new Map([...records.map(r => ({ pharmacyId: r.pharmacyId, pharmacyName: r.branch })), ...pharmacyOptions].filter(p => getOptionId(p)).map(p => [getOptionId(p), p])).values()].map((pharmacy) => {
               const id = getOptionId(pharmacy)
               const name = getPharmacyName(pharmacy)
               return <option key={id || name} value={id}>{name}</option>
@@ -318,7 +309,7 @@ function Reports() {
           </select>
 
           <div className="reports-tabs-row">
-            {['Revenue Report', 'Sales & Orders', 'Branch Performance'].map((tab) => (
+            {['Revenue Report', 'Sales & Orders', 'Pharmacy Performance'].map((tab) => (
               <button
                 key={tab}
                 className={`reports-tab${activeTab === tab ? ' is-active' : ''}`}
@@ -340,14 +331,14 @@ function Reports() {
               End Date
               <input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} />
             </label>
-            <button className="reports-primary reports-fetch" type="button" onClick={() => loadReport()}>
-              Fetch Report
+            <button disabled={loading} className="reports-primary reports-fetch" type="button" onClick={() => loadReport()}>
+              {loading ? 'Loading...' : 'Fetch Report'}
             </button>
           </div>
         </section>
 
         {/* Dynamic Category Stat Cards */}
-        <section className="reports-stat-grid">
+        {!loading && !error && <section className="reports-stat-grid">
           {activeTab === 'Revenue Report' && (
             <>
               <article className="reports-stat">
@@ -357,7 +348,7 @@ function Reports() {
                 <div>
                   <small>Total Revenue</small>
                   <strong>{money.format(totals.revenue)}</strong>
-                  <em>Across all branches</em>
+                  <em>Across matching pharmacies</em>
                 </div>
               </article>
               <article className="reports-stat">
@@ -365,8 +356,8 @@ function Reports() {
                   <Icon><path d="M5 17 10 12l3 3 6-8" /><path d="M15 7h4v4" /></Icon>
                 </span>
                 <div>
-                  <small>Avg. Branch Performance</small>
-                  <strong>{number.format(totals.performance)}%</strong>
+                  <small>Avg. Pharmacy Performance</small>
+                  <strong>{totals.performance === null ? '-' : `${number.format(totals.performance)}%`}</strong>
                   <em>Performance Score</em>
                 </div>
               </article>
@@ -375,9 +366,9 @@ function Reports() {
                   <Icon><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 8h8M8 12h8M8 16h8" /></Icon>
                 </span>
                 <div>
-                  <small>Total Branches</small>
+                  <small>Reporting Pharmacies</small>
                   <strong>{number.format(totals.branchCount)}</strong>
-                  <em>Active branches</em>
+                  <em>Matching pharmacies</em>
                 </div>
               </article>
             </>
@@ -402,7 +393,7 @@ function Reports() {
                 <div>
                   <small>Total Prescriptions / Orders</small>
                   <strong>{number.format(totals.prescriptions)}</strong>
-                  <em>Fulfilled prescriptions</em>
+                  <em>Recorded prescriptions</em>
                 </div>
               </article>
               <article className="reports-stat">
@@ -410,24 +401,24 @@ function Reports() {
                   <Icon><path d="M5 17 10 12l3 3 6-8" /><path d="M15 7h4v4" /></Icon>
                 </span>
                 <div>
-                  <small>Avg. Order Value</small>
+                  <small>Sales per Prescription</small>
                   <strong>{money.format(totals.prescriptions ? totals.sales / totals.prescriptions : 0)}</strong>
-                  <em>Revenue per prescription</em>
+                  <em>Sales divided by prescription count</em>
                 </div>
               </article>
             </>
           )}
 
-          {activeTab === 'Branch Performance' && (
+          {activeTab === 'Pharmacy Performance' && (
             <>
               <article className="reports-stat">
                 <span className="stat-mark performance-mark">
                   <Icon><path d="M5 17 10 12l3 3 6-8" /><path d="M15 7h4v4" /></Icon>
                 </span>
                 <div>
-                  <small>Top Performing Branch</small>
+                  <small>Top Performing Pharmacy</small>
                   <strong>{totals.topBranch}</strong>
-                  <em>Highest efficiency score</em>
+                  <em>Highest server-reported revenue index</em>
                 </div>
               </article>
               <article className="reports-stat">
@@ -436,7 +427,7 @@ function Reports() {
                 </span>
                 <div>
                   <small>Avg. Performance Score</small>
-                  <strong>{number.format(totals.performance)}%</strong>
+                  <strong>{totals.performance === null ? '-' : `${number.format(totals.performance)}%`}</strong>
                   <em>Efficiency index</em>
                 </div>
               </article>
@@ -445,18 +436,18 @@ function Reports() {
                   <Icon><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 8h8M8 12h8M8 16h8" /></Icon>
                 </span>
                 <div>
-                  <small>Active Branches</small>
+                  <small>Reporting Pharmacies</small>
                   <strong>{number.format(totals.branchCount)}</strong>
                   <em>Locations tracked</em>
                 </div>
               </article>
             </>
           )}
-        </section>
+        </section>}
 
         <section className="reports-chart-grid">
           <article className="reports-panel chart-panel">
-            <h2>Revenue Overview</h2>
+            <h2>Pharmacy Revenue Comparison</h2>
             {loading ? (
               <div className="reports-state">Loading chart data...</div>
             ) : timeline.length ? (
@@ -464,22 +455,22 @@ function Reports() {
                 {timeline.map(([label, revenue]) => (
                   <div className="bar-item" key={label}>
                     <span
-                      style={{ height: `${Math.max((revenue / (totals.maximum || 1)) * 100, 5)}%` }}
+                      style={{ height: `${Math.max((revenue / (totals.maximum || 1)) * 100, 0)}%` }}
                       title={money.format(revenue)}
                     />
-                    <small>{displayDate(label)}</small>
+                    <small>{label}</small>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="reports-state">No revenue data for this range.</div>
+              <div className="reports-state">{error ? 'Report unavailable. Retry above.' : 'No revenue data for this range.'}</div>
             )}
           </article>
 
           <article className="reports-panel chart-panel">
-            <h2>Revenue by Branch</h2>
+            <h2>Revenue by Pharmacy</h2>
             {loading ? (
-              <div className="reports-state">Loading branch data...</div>
+              <div className="reports-state">Loading pharmacy data...</div>
             ) : branches.length ? (
               <div className="branch-chart">
                 <div
@@ -487,7 +478,7 @@ function Reports() {
                   style={{
                     background: `conic-gradient(${branches
                       .map(
-                        ([branch, revenue], index) =>
+                        (_, index) =>
                           `${['#0f9d9d', '#3b82f6', '#f59e0b', '#94a3b8'][index % 4]} ${
                             (branches.slice(0, index).reduce((sum, item) => sum + item[1], 0) / (totals.revenue || 1)) * 100
                           }% ${
@@ -513,7 +504,7 @@ function Reports() {
                 </div>
               </div>
             ) : (
-              <div className="reports-state">No branch data for this range.</div>
+              <div className="reports-state">{error ? 'Report unavailable. Retry above.' : 'No pharmacy data for this range.'}</div>
             )}
           </article>
         </section>
@@ -521,8 +512,8 @@ function Reports() {
         <section className="reports-panel reports-table-panel">
           <header className="reports-table-heading">
             <div>
-              <h2>Branch Revenue Details</h2>
-              <p>Performance by pharmacy branch and administrator.</p>
+              <h2>Pharmacy Revenue Details</h2>
+              <p>Performance by pharmacy and assigned administrator.</p>
             </div>
             <span>{loading ? 'Loading...' : `Showing ${filteredRecords.length} of ${records.length} records`}</span>
           </header>
@@ -531,15 +522,15 @@ function Reports() {
               <thead>
                 <tr>
                   {activeTab === 'Sales & Orders' ? (
-                    ['S.No', 'Admin', 'Branch', 'Prescriptions', 'Sales Amount', 'Purchases', 'GST', 'Total Revenue', 'Status', 'Actions'].map((heading) => (
+                    ['S.No', 'Admin', 'Pharmacy', 'Prescriptions', 'Sales Amount', 'Purchases', 'GST', 'Total Revenue', 'Status', 'Actions'].map((heading) => (
                       <th key={heading}>{heading}</th>
                     ))
-                  ) : activeTab === 'Branch Performance' ? (
-                    ['S.No', 'Admin', 'Branch', 'Total Revenue', 'Purchases', 'Sales', 'GST', 'Branch Performance', 'Status', 'Actions'].map((heading) => (
+                  ) : activeTab === 'Pharmacy Performance' ? (
+                    ['S.No', 'Admin', 'Pharmacy', 'Total Revenue', 'Purchases', 'Sales', 'GST', 'Pharmacy Performance', 'Status', 'Actions'].map((heading) => (
                       <th key={heading}>{heading}</th>
                     ))
                   ) : (
-                    ['S.No', 'Admin', 'Branch', 'Purchases', 'Sales', 'Prescriptions', 'GST', 'Total Revenue', 'Branch Performance', 'Actions'].map((heading) => (
+                    ['S.No', 'Admin', 'Pharmacy', 'Purchases', 'Sales', 'Prescriptions', 'GST', 'Total Revenue', 'Pharmacy Performance', 'Actions'].map((heading) => (
                       <th key={heading}>{heading}</th>
                     ))
                   )}
@@ -554,7 +545,7 @@ function Reports() {
                   </tr>
                 ) : filteredRecords.length ? (
                   filteredRecords.map((record, index) => {
-                    const performance = record.performance ?? (totals.maximum ? (record.revenue / totals.maximum) * 100 : 75)
+                    const performance = record.performance
                     return (
                       <tr key={record.id || index}>
                         <td>{index + 1}</td>
@@ -577,7 +568,7 @@ function Reports() {
                               </span>
                             </td>
                           </>
-                        ) : activeTab === 'Branch Performance' ? (
+                        ) : activeTab === 'Pharmacy Performance' ? (
                           <>
                             <td><strong>{money.format(record.revenue)}</strong></td>
                             <td>{money.format(record.purchases)}</td>
@@ -586,7 +577,7 @@ function Reports() {
                             <td>
                               <div className="performance-cell">
                                 <span><i style={{ width: `${Math.min(Math.max(performance, 0), 100)}%` }} /></span>
-                                <b>{number.format(performance)}%</b>
+                                <b>{performance === null ? '-' : `${number.format(performance)}%`}</b>
                               </div>
                             </td>
                             <td>
@@ -605,7 +596,7 @@ function Reports() {
                             <td>
                               <div className="performance-cell">
                                 <span><i style={{ width: `${Math.min(Math.max(performance, 0), 100)}%` }} /></span>
-                                <b>{number.format(performance)}%</b>
+                                <b>{performance === null ? '-' : `${number.format(performance)}%`}</b>
                               </div>
                             </td>
                           </>
@@ -642,7 +633,7 @@ function Reports() {
         <div className="sa-modal-backdrop" onClick={() => setSelectedRecord(null)}>
           <div className="sa-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="sa-modal-header">
-              <h2>Branch Performance: {selectedRecord.branch}</h2>
+              <h2>Pharmacy Performance: {selectedRecord.branch}</h2>
               <button type="button" className="sa-modal-close" onClick={() => setSelectedRecord(null)}>
                 &times;
               </button>
@@ -650,7 +641,7 @@ function Reports() {
             <div className="sa-modal-body">
               <div className="sa-modal-grid">
                 <div className="sa-modal-field">
-                  <label>Branch Name</label>
+                  <label>Pharmacy Name</label>
                   <span>{selectedRecord.branch}</span>
                 </div>
                 <div className="sa-modal-field">
@@ -685,9 +676,9 @@ function Reports() {
                   <label>Performance Score</label>
                   <div className="performance-cell" style={{ marginTop: '4px' }}>
                     <span>
-                      <i style={{ width: `${Math.min(Math.max(selectedRecord.performance ?? 75, 0), 100)}%` }} />
+                      <i style={{ width: `${Math.min(Math.max(selectedRecord.performance ?? 0, 0), 100)}%` }} />
                     </span>
-                    <b>{number.format(selectedRecord.performance ?? 75)}%</b>
+                    <b>{selectedRecord.performance === null ? '-' : `${number.format(selectedRecord.performance)}%`}</b>
                   </div>
                 </div>
               </div>

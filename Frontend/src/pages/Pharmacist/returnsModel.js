@@ -1,7 +1,7 @@
 export function returnList(response) {
   if (Array.isArray(response)) return response
   if (!response || typeof response !== 'object') return []
-  for (const key of ['items', 'billItems', 'lineItems', 'eligibleMedicines', 'returns', 'records', 'results', 'inventory', 'medicines', 'batches', 'data']) {
+  for (const key of ['Items', 'Data', 'BillItems', 'items', 'billItems', 'lineItems', 'eligibleMedicines', 'returns', 'records', 'results', 'inventory', 'medicines', 'batches', 'data']) {
     if (Array.isArray(response[key])) return response[key]
     if (response[key] && typeof response[key] === 'object') {
       const nested = returnList(response[key])
@@ -12,7 +12,7 @@ export function returnList(response) {
 }
 
 export function medicineIdentity(item) { return item?.medicineId ?? item?.MedicineId ?? item?.medicine?.id ?? item?.backendId ?? item?.id ?? item?._id }
-export function medicineName(item) { return item?.medicineName ?? item?.medicine?.name ?? item?.name ?? item?.Name ?? '' }
+export function medicineName(item) { return item?.medicineName ?? item?.MedicineName ?? item?.medicine?.name ?? item?.name ?? item?.Name ?? '' }
 export function stockValue(item) {
   const value = item?.availableQuantity ?? item?.availableStock ?? item?.currentStock ?? item?.stock ?? item?.quantity ?? item?.Quantity
   return value != null && Number.isFinite(Number(value)) ? Number(value) : null
@@ -23,7 +23,7 @@ export function medicineOptions(inventory) {
   for (const item of inventory) {
     const id = medicineIdentity(item)
     if (id == null || !medicineName(item)) continue
-    if (!medicines.has(String(id))) medicines.set(String(id), { id: String(id), apiId: id, name: medicineName(item), strength: item.strength ?? item.medicine?.strength ?? '' })
+    if (!medicines.has(String(id))) medicines.set(String(id), { id: String(id), apiId: id, name: medicineName(item), strength: item.strength ?? item.medicine?.strength ?? '', returnableQuantity: item.returnableQuantity ?? item.ReturnableQuantity ?? null, refundUnitAmount: item.refundUnitAmount ?? null })
   }
   return [...medicines.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -84,6 +84,7 @@ export function newReturnLine(defaultCondition = 'EligibleForRestocking') {
     quantity: '',
     condition: defaultCondition,
     returnableQuantity: null,
+    refundUnitAmount: null,
     returnId: '',
     completed: false,
     error: '',
@@ -91,7 +92,7 @@ export function newReturnLine(defaultCondition = 'EligibleForRestocking') {
 }
 
 export function returnPayload(form, row, medicines) {
-  if (!form.billId.trim()) throw new Error('Enter the original bill ID from Bills.')
+  if (!form.billId.trim()) throw new Error('Search by patient phone and select the original purchase bill ID.')
   if (!form.reason.trim()) throw new Error('Select a reason for the return.')
   const medicine = medicines.find((item) => item.id === row.medicineId)
   if (!medicine) throw new Error('Select an existing medicine from your inventory.')
@@ -114,7 +115,7 @@ export function patientReturnPayload(form, lines, medicines = [], allowedOptions
   const rawBillId = String(form?.billId ?? '').trim()
   const billId = Number(rawBillId)
   if (!rawBillId || !Number.isInteger(billId) || billId <= 0) {
-    throw new Error('Enter a valid numeric Bill ID.')
+    throw new Error('Select a patient purchase bill.')
   }
   const reason = String(form?.reason || '').trim()
   if (!reason) {
@@ -216,6 +217,14 @@ export function normalizeReturnPhone(raw) {
 }
 
 export function extractPatientDetailsFromLookup({ phone = '', historyRes = null, patientsRes = null, billsRes = null } = {}) {
+  const canonical = (value) => {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (!value || typeof value !== 'object') return value
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key.charAt(0).toLowerCase() + key.slice(1), canonical(entry)]))
+  }
+  historyRes = canonical(historyRes)
+  patientsRes = canonical(patientsRes)
+  billsRes = canonical(billsRes)
   const targetPhone = normalizeReturnPhone(phone)
   const historyRoot = historyRes?.data ?? historyRes?.result ?? historyRes
   const historyPatient =
@@ -236,6 +245,8 @@ export function extractPatientDetailsFromLookup({ phone = '', historyRes = null,
   const patientsRaw =
     patientsRes?.data?.items ||
     patientsRes?.data?.patients ||
+    patientsRes?.data?.Patients ||
+    patientsRes?.Patients ||
     patientsRes?.patients ||
     patientsRes?.items ||
     patientsRes?.data ||
@@ -325,6 +336,7 @@ export function extractPatientDetailsFromLookup({ phone = '', historyRes = null,
   // Direct bill arrays (where item.id is itself a billId)
   const directBillCollections = [
     historyRoot?.bills,
+    historyRoot?.Bills,
     historyRoot?.billingHistory,
     historyRoot?.patientBills,
     historyRoot?.invoices,
@@ -388,6 +400,21 @@ export function extractPatientDetailsFromLookup({ phone = '', historyRes = null,
       }
     }
   }
+
+  // Patient history contracts may nest their purchases beneath patient records.
+  const visitPurchases = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 8) return
+    if (Array.isArray(node)) { node.forEach((item) => visitPurchases(item, depth + 1)); return }
+    if (node.billId != null || node.BillId != null) addBill(node)
+    for (const [key, value] of Object.entries(node)) {
+      if (/^(bills|billingHistory|patientBills|invoices|pharmacyBills)$/i.test(key)) {
+        if (Array.isArray(value)) value.forEach(addBill)
+      } else if (/^(lastPurchase|bill)$/i.test(key)) addBill(value)
+      if (/^(data|patients|patient|records|history|lastPurchase)$/i.test(key)) visitPurchases(value, depth + 1)
+    }
+  }
+  visitPurchases(historyRoot)
+  visitPurchases(matchedPatientRow)
 
   const bills = Array.from(billMap.values()).sort((a, b) => Number(b.billId) - Number(a.billId))
   const finalName = name || pickStr(bills[0]?.patientName)

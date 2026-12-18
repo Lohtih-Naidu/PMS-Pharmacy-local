@@ -1,3 +1,4 @@
+import { EMPTY_DASHBOARD_DATA, readDashboardResponse, dashboardMetrics, dashboardSourceResult, verifiedDispenseItems } from './dashboardLiveData.js'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
@@ -6,16 +7,12 @@ import {
   getPharmacyPrescriptions,
   listDispensingDrafts,
   getPharmacistInventoryAlerts,
-  listBills,
-  pharmacistReturnsApi,
   getPharmacyDispensingOverview,
-  getNearExpiryInventoryDetails,
   dispensePrescription,
   getPharmacyPrescription,
   notificationApis,
   markPharmacistNotificationRead,
 } from '../../config/api'
-import { useNotificationCount } from '../../services/notificationManager'
 import { useToast } from '../../components/ToastProvider'
 import PharmacistLayout from './PharmacistLayout'
 import DashboardGreetingCard from '../../components/DashboardGreetingCard'
@@ -28,7 +25,6 @@ import {
 } from './prescriptionQueueModel'
 import './Dashboard.css'
 
-const unwrap = (value) => value?.data?.dashboard || value?.data || value?.dashboard || value || {}
 const field = (object, keys) => keys.map((key) => key.split('.').reduce((value, part) => value?.[part], object)).find((value) => value !== undefined && value !== null)
 const rows = (value, keys = []) => {
   if (Array.isArray(value)) return value
@@ -52,16 +48,13 @@ const formatTime = (value) => {
 }
 
 const sources = [
-  () => getPharmacistDashboard({ cache: 'no-store' }),
-  () => getPendingPharmacyPrescriptions({}, { cache: 'no-store' }),
-  () => getPharmacistInventoryAlerts(),
-  () => listBills({}, { cache: 'no-store' }),
-  () => pharmacistReturnsApi.list({ page: 1, pageSize: 20 }),
-  () => getPharmacyDispensingOverview({}, { cache: 'no-store' }),
-  () => getNearExpiryInventoryDetails({ days: 30 }),
-  () => notificationApis.pharmacist.list({ page: 1, pageSize: 10 }, { force: true }),
-  () => getPharmacyPrescriptions({}, { cache: 'no-store' }),
-  () => listDispensingDrafts({}, { cache: 'no-store' }),
+  [0, options => getPharmacistDashboard(options)],
+  [1, options => getPendingPharmacyPrescriptions({}, options)],
+  [2, options => getPharmacistInventoryAlerts({}, options)],
+  [5, options => getPharmacyDispensingOverview({}, options)],
+  [7, options => notificationApis.pharmacist.list({ page: 1, pageSize: 10 }, { ...options, force: true })],
+  [8, options => getPharmacyPrescriptions({}, options)],
+  [9, options => listDispensingDrafts({}, options)],
 ]
 
 function Icon({ name }) {
@@ -100,7 +93,7 @@ function Empty({ error, loading, label = 'No records available.' }) {
 
 export default function Dashboard() {
   const { showToast } = useToast()
-  const [data, setData] = useState([null, null, null, null, null, null, null, null, null, null])
+  const [data, setData] = useState(EMPTY_DASHBOARD_DATA)
   const [errors, setErrors] = useState([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -109,6 +102,8 @@ export default function Dashboard() {
   const [filter, setFilter] = useState('All')
   const [notifFilter, setNotifFilter] = useState('All')
   const requestId = useRef(0)
+  const controllerRef = useRef(null)
+  const detailRequestRef = useRef(0)
   const lastSyncRef = useRef(0)
   const isReloadingRef = useRef(false)
   const location = useLocation()
@@ -131,35 +126,42 @@ export default function Dashboard() {
   const [dispenseTargetRx, setDispenseTargetRx] = useState(null)
   const [dispenseItems, setDispenseItems] = useState([])
   const [dispensingLoading, setDispensingLoading] = useState(false)
+  const [dispenseError, setDispenseError] = useState('')
 
   const reloadDashboard = useCallback(({ silent = false } = {}) => {
     if (silent && isReloadingRef.current) return Promise.resolve()
     isReloadingRef.current = true
     const id = ++requestId.current
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    setDispenseModalOpen(false)
+    detailRequestRef.current += 1
+    setData(EMPTY_DASHBOARD_DATA())
+    setErrors([])
+    setUpdated(null)
     lastSyncRef.current = Date.now()
     if (silent) setRefreshing(true)
     else setLoading(true)
 
     return Promise.allSettled(
-      sources.map((load, idx) =>
-        load()
+      sources.map(([idx, load]) =>
+        Promise.resolve().then(() => load({ cache: 'no-store', dedupe: false, authRole: 'pharmacist', signal: controller.signal, timeout: 15000 }))
           .then((val) => {
             if (id !== requestId.current) return
-            setData((prev) => {
-              const next = [...prev]
-              next[idx] = unwrap(val)
-              return next
-            })
+            const verified = readDashboardResponse(idx, val)
+            setData(prev => dashboardSourceResult(prev, idx, verified))
             setErrors((prev) => {
               if (!prev[idx]) return prev
               const next = [...prev]
               next[idx] = ''
               return next
             })
-            setUpdated(new Date())
+            if (idx === 0) setUpdated(new Date())
           })
           .catch((err) => {
             if (id !== requestId.current) return
+            setData(prev => dashboardSourceResult(prev, idx, null, err))
             setErrors((prev) => {
               const next = [...prev]
               next[idx] = err?.message || 'Unable to load this section.'
@@ -177,11 +179,15 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
+    let active = true
     Promise.resolve().then(() => {
-      reloadDashboard({ silent: false })
+      if (active) reloadDashboard({ silent: false })
     })
     return () => {
+      active = false
       requestId.current += 1
+      controllerRef.current?.abort()
+      isReloadingRef.current = false
     }
   }, [location.key, reloadDashboard])
 
@@ -217,74 +223,67 @@ export default function Dashboard() {
   useEffect(() => {
     function handleNotificationsUpdated(e) {
       if (e?.detail?.role && e.detail.role !== 'pharmacist') return
-      notificationApis.pharmacist.list({ page: 1, pageSize: 10 })
-        .then((val) => {
-          setData((prev) => {
-            const next = [...prev]
-            next[7] = unwrap(val)
-            return next
-          })
-          setUpdated(new Date())
-        })
-        .catch(() => {})
+      reloadDashboard({ silent: true })
     }
 
     window.addEventListener('pms:notifications-updated', handleNotificationsUpdated)
     return () => {
       window.removeEventListener('pms:notifications-updated', handleNotificationsUpdated)
     }
-  }, [])
+  }, [reloadDashboard])
+
+  useEffect(() => {
+    const offline = () => {
+      detailRequestRef.current += 1
+      requestId.current += 1
+      controllerRef.current?.abort()
+      isReloadingRef.current = false
+      setData(EMPTY_DASHBOARD_DATA())
+      setUpdated(null)
+      setErrors(['Connection unavailable. Reconnect and refresh to load server data.'])
+      setLoading(false)
+      setRefreshing(false)
+      setDispenseModalOpen(false)
+      setDispenseItems([])
+    }
+    const online = () => reloadDashboard({ silent: true })
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', online)
+    window.addEventListener('pms:tenant-updated', online)
+    return () => { window.removeEventListener('offline', offline); window.removeEventListener('online', online); window.removeEventListener('pms:tenant-updated', online) }
+  }, [reloadDashboard])
 
   async function handleOpenDispense(row) {
-    const rxId = field(row, ['prescriptionId', 'id', 'externalPrescriptionId']) || ''
+    if (!hasVerifiedSummary || refreshing || loading) return
+    const rxId = row.prescriptionId
+    const detailId = ++detailRequestRef.current
     setDispenseTargetRx(row)
     setDispenseModalOpen(true)
     setDispensingLoading(true)
     setDispenseItems([])
-
-    const existingMeds = rows(row, ['medicines', 'items', 'prescriptionItems'])
-    if (existingMeds.length > 0) {
-      setDispenseItems(existingMeds.map((m, idx) => ({
-        prescriptionItemId: Number(m.prescriptionItemId || m.id || idx + 1),
-        medicineName: m.medicineName || m.name || m.medicine?.name || `Item #${idx + 1}`,
-        quantity: Number(m.quantity || m.qty || 1)
-      })))
-      setDispensingLoading(false)
-    }
-
-    if (rxId) {
-      try {
-        const full = await getPharmacyPrescription(rxId)
-        const detailed = full?.data || full?.prescription || full || {}
-        const detailedMeds = rows(detailed, ['medicines', 'items', 'prescriptionItems'])
-        if (detailedMeds.length > 0) {
-          setDispenseItems(detailedMeds.map((m, idx) => ({
-            prescriptionItemId: Number(m.prescriptionItemId || m.id || idx + 1),
-            medicineName: m.medicineName || m.name || m.medicine?.name || `Item #${idx + 1}`,
-            quantity: Number(m.quantity || m.qty || 1)
-          })))
-        }
-      } catch (err) {
-        console.warn('Prescription details fetch notice:', err)
-      } finally {
-        setDispensingLoading(false)
-      }
-    } else {
-      setDispensingLoading(false)
+    setDispenseError('')
+    try {
+      if (!rxId) throw new Error('A server prescription ID is required.')
+      const full = await getPharmacyPrescription(rxId, { cache: 'no-store', authRole: 'pharmacist', timeout: 15000 })
+      if (detailId !== detailRequestRef.current) return
+      if (full?.success === false || full?.Success === false) throw new Error(full.message || full.Message || 'Could not load prescription.')
+      const detailed = full?.data?.prescription || full?.data || full?.prescription || full?.Prescription || full
+      setDispenseItems(verifiedDispenseItems(rows(detailed, ['medicines', 'items', 'prescriptionItems'])))
+    } catch (error) {
+      if (detailId === detailRequestRef.current) { setDispenseItems([]); setDispenseError(error.message || 'Prescription service unavailable.') }
+    } finally {
+      if (detailId === detailRequestRef.current) setDispensingLoading(false)
     }
   }
 
   async function handleConfirmDispense() {
-    if (!dispenseTargetRx) return
+    if (!dispenseTargetRx || !hasVerifiedSummary || !dispenseItems.length || dispenseError) return
     const rxId = Number(field(dispenseTargetRx, ['prescriptionId', 'id', 'externalPrescriptionId']) || 0)
     setDispensingLoading(true)
     try {
       const payload = {
         prescriptionId: rxId,
-        medicines: dispenseItems.map((m, idx) => ({
-          prescriptionItemId: Number(m.prescriptionItemId || idx + 1),
-          quantity: Number(m.quantity || 1)
-        }))
+        medicines: verifiedDispenseItems(dispenseItems).map(m => ({ prescriptionItemId: m.prescriptionItemId, quantity: m.quantity }))
       }
       const response = await dispensePrescription(payload)
       showToast(response?.message || `Prescription #${rxId} dispensed and stock reduced successfully!`)
@@ -299,18 +298,17 @@ export default function Dashboard() {
     }
   }
 
-  const dashboard = data[0] || {}
+  const hasVerifiedSummary = Boolean(data[0] && !errors[0])
+  const currentData = hasVerifiedSummary ? data : EMPTY_DASHBOARD_DATA()
+  const dashboard = currentData[0] || {}
   const summary = dashboard.summary || dashboard.stats || dashboard.counts || dashboard
   const dashboardQueueRows = rows(dashboard, ['prescriptionQueue', 'pendingPrescriptions', 'recentPrescriptions', 'prescriptions', 'queue'])
-  const pendingRows = rows(data[1], ['prescriptions', 'pendingPrescriptions', 'items', 'data'])
-  const primaryAlerts = rows(data[2], ['alerts', 'items', 'data'])
-  const liveBills = rows(data[3], ['bills', 'items', 'data'])
-  const liveReturns = rows(data[4], ['returns', 'items', 'data'])
-  const liveDispensing = rows(data[5], ['items', 'dispensing', 'records', 'data'])
-  const nearExpiryRows = rows(data[6], ['items', 'medicines', 'records', 'data'])
-  const notificationsRaw = rows(data[7], ['notifications', 'items', 'records', 'data'])
-  const allPrescriptionRows = rows(data[8], ['prescriptions', 'items', 'records', 'results', 'data'])
-  const draftRows = rows(data[9], ['drafts', 'items', 'records', 'results', 'data'])
+  const pendingRows = rows(currentData[1], ['prescriptions', 'pendingPrescriptions', 'items', 'data'])
+  const primaryAlerts = rows(currentData[2], ['alerts', 'items', 'data'])
+  const liveDispensing = rows(currentData[5], ['items', 'dispensing', 'records', 'data'])
+  const notificationsRaw = rows(currentData[7], ['notifications', 'items', 'records', 'data'])
+  const allPrescriptionRows = rows(currentData[8], ['prescriptions', 'items', 'records', 'results', 'data'])
+  const draftRows = rows(currentData[9], ['drafts', 'items', 'records', 'results', 'data'])
 
   const queue = buildLivePrescriptionQueue({
     dashboardQueue: dashboardQueueRows,
@@ -319,15 +317,8 @@ export default function Dashboard() {
     draftRows,
     dispensingRows: liveDispensing,
   })
-  const hasQueueData = data[1] !== null || data[8] !== null || data[9] !== null || data[5] !== null || dashboardQueueRows.length > 0
-
-  const fallbackAlerts = nearExpiryRows.map((item) => ({
-    title: 'Near Expiry Alert',
-    medicineName: item.medicineName || item.name || 'Medicine',
-    message: `${item.name || item.medicineName || 'Medicine'} expires within 30 days${item.batchNumber || item.batchNo ? ` (Batch: ${item.batchNumber || item.batchNo})` : ''}`,
-    type: 'expiry'
-  }))
-  const alerts = primaryAlerts.length > 0 ? primaryAlerts : fallbackAlerts
+  const hasQueueData = hasVerifiedSummary && [1, 5, 8, 9].some(index => currentData[index] !== null)
+  const alerts = primaryAlerts
 
   const notifications = notificationsRaw.map((n) => ({
     id: n.id ?? n.notificationId ?? n._id ?? n.Id ?? n.NotificationId,
@@ -339,8 +330,7 @@ export default function Dashboard() {
     sender: n.senderName ?? n.SenderName ?? n.sender?.name ?? n.sender ?? n.createdByName ?? n.CreatedByName ?? 'Pharmacy Admin',
   }))
 
-  const serverUnreadCount = useNotificationCount('pharmacist')
-  const unreadNotifCount = serverUnreadCount > 0 ? serverUnreadCount : notifications.filter((n) => !n.isRead).length
+  const unreadNotifCount = hasVerifiedSummary && data[7] !== null && !errors[7] ? notifications.filter(n => !n.isRead).length : 0
   const visibleNotifications = notifications.filter((n) => {
     if (notifFilter === 'Unread') return !n.isRead
     if (notifFilter === 'Read') return n.isRead
@@ -375,21 +365,14 @@ export default function Dashboard() {
 
   const urgentCount = queue.filter((row) => urgent(row)).length
   const inProgressCount = queue.filter((row) => isInProgressQueueStatus(statusOf(row))).length
-  const pendingInQueueCount = queue.filter((row) => !row.__isDraft && /^pending$/i.test(statusOf(row))).length
-  const pendingVal = data[1] !== null
-    ? Math.max(pendingRows.length, pendingInQueueCount)
-    : field(summary, ['pendingPrescriptions', 'pendingCount', 'pendingPrescriptionsCount']) ?? (hasQueueData ? pendingInQueueCount : undefined)
-  const liveDispensedCount = data[5] !== null ? liveDispensing.filter((d) => /dispensed|completed/i.test(d?.dispensingStatus || d?.status || '')).length : undefined
-  const dispensedVal = field(summary, ['todayDispensed', 'dispensedToday', 'dispensedCount']) ?? liveDispensedCount
-  const billsVal = field(summary, ['totalBills', 'billsCount', 'paidBillsCount']) ?? (data[3] !== null ? liveBills.length : undefined)
-  const returnsVal = field(summary, ['todayReturns', 'returnsToday', 'todayReturnsCount']) ?? (data[4] !== null ? liveReturns.length : undefined)
-
+  const metricValues = dashboardMetrics(hasVerifiedSummary ? summary : {})
   const metrics = [
-    ['prescription', 'Pending prescriptions', pendingVal],
-    ['dispense', 'Dispensed today', dispensedVal],
-    ['bill', 'Total bills', billsVal],
-    ['returns', 'Returns today', returnsVal],
+    ['prescription', 'Pending prescriptions', metricValues.pending],
+    ['dispense', 'Dispense transactions today', metricValues.dispenseTransactions],
+    ['bill', 'Total bills', metricValues.bills],
+    ['returns', 'Returns today', metricValues.returns],
   ]
+  const connectionStatus = loading || refreshing ? 'Checking server' : !hasVerifiedSummary ? 'Server unavailable' : errors.some(Boolean) ? 'Partial data' : 'Server connected'
 
   const pharmacistUser = (() => {
     try {
@@ -398,13 +381,13 @@ export default function Dashboard() {
   })()
   const pharmacistName = pharmacistUser?.name || pharmacistUser?.fullName || (pharmacistUser?.email ? pharmacistUser.email.split('@')[0] : '') || 'Pharmacist'
 
-  return <PharmacistLayout activeLabel="Dashboard" title="Pharmacist Dashboard">
+  return <PharmacistLayout activeLabel="Dashboard" title="Pharmacist Dashboard" connectionStatus={connectionStatus}>
     <div className="pd-dashboard">
       {dashboardPrefs.showGreetingCard ? (
         <DashboardGreetingCard role="Pharmacist" name={pharmacistName} subtitle="Your daily dispensing and pharmacy overview" />
       ) : null}
       <header className="pd-heading">
-        <span className={`pd-sync${errors.some(Boolean) ? ' is-warning' : ''}`}>{loading || refreshing ? 'Syncing…' : errors.some(Boolean) ? 'Some data unavailable' : 'Live data'}</span>
+        <span className={`pd-sync${errors.some(Boolean) ? ' is-warning' : ''}`}>{connectionStatus}</span>
         <div className="pd-heading-actions" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '10px' }}>
           <small className="pd-last-refreshed">{updated ? `Last refreshed ${updated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Waiting for live data'}</small>
           <button type="button" onClick={() => reloadDashboard({ silent: true })} disabled={loading || refreshing}>
@@ -412,8 +395,8 @@ export default function Dashboard() {
           </button>
         </div>
       </header>
-      {errors[0] && !errors[0].includes('Access denied') && <div className="pd-banner" role="alert">Dashboard summary: {errors[0]}</div>}
-      <div className="pd-metrics">{metrics.map(([icon, label, value]) => <article className="pd-metric" key={label}><span className="pd-icon"><Icon name={icon} /></span><div><p>{label}</p><strong>{loading ? '…' : count(value)}</strong><small>{value === undefined ? 'Not provided by the server' : 'Current live records'}</small></div></article>)}</div>
+      {errors[0] && <div className="pd-banner" role="alert">Dashboard summary: {errors[0]}</div>}
+      <div className="pd-metrics">{metrics.map(([icon, label, value]) => <article className="pd-metric" key={label}><span className="pd-icon"><Icon name={icon} /></span><div><p>{label}</p><strong>{loading ? '…' : count(value)}</strong><small>{value === undefined ? (hasVerifiedSummary ? 'Not provided by the server' : 'Server data unavailable') : 'Latest verified server summary'}</small></div></article>)}</div>
 
       {dashboardPrefs.showQuickActions ? (
         <nav className="pd-action-cards" aria-label="Quick actions">{[['dispense', 'Dispense & Billing', 'dispensing'], ['stock', 'Check medicine stock', 'medicines'], ['bill', 'Manage bills', 'bills'], ['bell', 'Admin Notifications', 'notifications']].map(([icon, label, path]) => <Link key={path} to={`/pharmacist/${path}`}><Icon name={icon} />{label}{path === 'notifications' && unreadNotifCount > 0 ? <span className="sidebar-unread-badge" style={{ marginLeft: '6px' }}>{unreadNotifCount}</span> : null}</Link>)}</nav>
@@ -481,7 +464,8 @@ export default function Dashboard() {
               </tbody>
             </table>
           </div>
-          {!visibleQueue.length && <Empty loading={loading} error={!hasQueueData ? (errors[1] || errors[8]) : ''} label={search || filter !== 'All' ? 'No matching prescriptions.' : 'No live prescriptions available.'} />}
+          {!visibleQueue.length && <Empty loading={loading} error={errors[0] || (!hasQueueData ? (errors[1] || errors[8] || errors[9] || errors[5]) : '')} label={search || filter !== 'All' ? 'No matching prescriptions.' : 'No live prescriptions available.'} />}
+          {hasVerifiedSummary && hasQueueData && [1, 5, 8, 9].some(index => errors[index]) && <p className="pd-error" role="alert">Some queue sources are unavailable. Only records verified in this refresh are shown.</p>}
           {visibleQueue.length > 5 && <Link className="pd-more" to="/pharmacist/dispensing">View all {visibleQueue.length} matching prescriptions →</Link>}
         </Panel>
 
@@ -537,7 +521,7 @@ export default function Dashboard() {
             {!visibleNotifications.length && (
               <Empty
                 loading={loading}
-                error={errors[7]}
+                error={errors[0] || errors[7]}
                 label={notifFilter === 'Unread' ? 'No unread notifications.' : 'No notifications available.'}
               />
             )}
@@ -564,7 +548,7 @@ export default function Dashboard() {
                 <span>→</span>
               </Link>
             ))}
-            {!alerts.length && <Empty loading={loading} error={errors[2]} label="No inventory alerts reported." />}
+            {!alerts.length && <Empty loading={loading} error={errors[0] || errors[2]} label="No inventory alerts reported." />}
           </Panel>
         </div>
 
@@ -623,7 +607,7 @@ export default function Dashboard() {
                 </div>
               ) : (
                 <p style={{ padding: '20px', textAlign: 'center', color: '#e11d48', fontSize: '13px' }}>
-                  No medicine items recorded on this prescription.
+                  {dispenseError || 'No medicine items returned by the server.'}
                 </p>
               )}
             </div>
@@ -640,7 +624,7 @@ export default function Dashboard() {
                 type="button"
                 onClick={handleConfirmDispense}
                 style={{ background: '#10b981', color: '#fff', border: 'none', borderRadius: '6px', padding: '8px 16px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
-                disabled={dispensingLoading || !dispenseItems.length}
+                disabled={dispensingLoading || !dispenseItems.length || !!dispenseError || !hasVerifiedSummary}
               >
                 {dispensingLoading ? 'Dispensing...' : 'Dispense & Reduce Stock'}
               </button>

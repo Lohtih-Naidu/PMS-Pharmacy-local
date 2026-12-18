@@ -1,7 +1,7 @@
 function recordKey() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}` }
 
 export function newMedicine() {
-  return { key: recordKey(), medicineId: null, medicineName: '', strength: '', morning: '', afternoon: '', evening: '', days: '1', quantity: '', unitPrice: '', instructions: '' }
+  return { key: recordKey(), medicineId: null, medicineName: '', strength: '', morning: '', afternoon: '', evening: '', days: '1', quantity: '', unitPrice: '', gstApplicable: false, gstRate: '0', instructions: '' }
 }
 
 export function newPrescription() {
@@ -10,7 +10,11 @@ export function newPrescription() {
 
 export function updateMedicine(row, field, value) {
   const next = { ...row, [field]: value }
-  if (['medicineName', 'strength'].includes(field) && value !== row[field]) next.medicineId = null
+  if (['medicineName', 'strength'].includes(field) && value !== row[field]) {
+    next.medicineId = null
+    next.gstApplicable = false
+    next.gstRate = '0'
+  }
   if (['morning', 'afternoon', 'evening', 'days'].includes(field)) {
     const perDay = ['morning', 'afternoon', 'evening'].reduce((sum, key) => sum + (Number(next[key]) || 0), 0)
     if (perDay > 0 && Number(next.days) > 0) {
@@ -22,20 +26,32 @@ export function updateMedicine(row, field, value) {
   return next
 }
 
-export function prescriptionTotals(medicines) {
-  const lines = medicines.map((row) => Math.round(Number(row.quantity || 0) * Number(row.unitPrice || 0) * 100))
-  return { quantity: medicines.reduce((sum, row) => sum + Number(row.quantity || 0), 0), amount: lines.reduce((sum, cents) => sum + cents, 0) / 100, lines: lines.map((cents) => cents / 100) }
+export function normalizeMedicineGst(item = {}) {
+  const raw = item.gst ?? item.GST ?? item.gstRate ?? item.GSTRate ?? item.gstPercentage ?? item.GSTPercentage ?? item.taxRate ?? item.TaxRate ?? 0
+  const rate = Number(raw)
+  const gstRate = Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : 0
+  const applicable = item.gstApplicable ?? item.GstApplicable ?? item.GSTApplicable
+  return { gstApplicable: applicable == null ? gstRate > 0 : applicable === true || applicable === 'true', gstRate: String(gstRate) }
+}
+
+export function prescriptionTotals(medicines, { includeTaxBreakdown = false } = {}) {
+  const base = medicines.map((row) => Math.round(Number(row.quantity || 0) * Math.round(Number(row.unitPrice || 0) * 100)))
+  const taxes = medicines.map((row, index) => row.gstApplicable ? Math.round(base[index] * Number(row.gstRate || 0) / 100) : 0)
+  const subtotal = base.reduce((sum, paise) => sum + paise, 0)
+  const gst = taxes.reduce((sum, paise) => sum + paise, 0)
+  return { quantity: medicines.reduce((sum, row) => sum + Number(row.quantity || 0), 0), amount: (subtotal + gst) / 100, ...(includeTaxBreakdown ? { subtotal: subtotal / 100, gst: gst / 100, taxes: taxes.map((paise) => paise / 100) } : {}), lines: base.map((paise, index) => (paise + taxes[index]) / 100) }
 }
 
 export function validatePrescription(draft) {
   const { patient, medicines } = draft
-  if (!patient.patientName?.trim() || !patient.doctorName?.trim()) throw new Error('Enter the patient name and doctor name.')
+  if (!patient.patientName?.trim()) throw new Error('Enter the patient name.')
   if (!patient.patientPhone || !/^\d{10}$/.test(String(patient.patientPhone).trim())) throw new Error('Patient phone number is required and must be exactly 10 digits.')
   if (patient.patientAge !== '' && (!Number.isInteger(Number(patient.patientAge)) || Number(patient.patientAge) < 0 || Number(patient.patientAge) > 130)) throw new Error('Enter a valid patient age.')
   if (!patient.prescriptionDate || !/^\d{4}-\d{2}-\d{2}$/.test(patient.prescriptionDate)) throw new Error('Enter a valid prescription date.')
   if (!medicines.length) throw new Error('Add at least one medicine.')
   for (const [index, row] of medicines.entries()) {
     if (!row.medicineName.trim()) throw new Error(`Enter the medicine name in row ${index + 1}.`)
+    if (!Number.isFinite(Number(row.gstRate ?? 0)) || Number(row.gstRate ?? 0) < 0 || Number(row.gstRate ?? 0) > 100) throw new Error(`Enter a GST rate between 0 and 100 in row ${index + 1}.`)
     const doses = ['morning', 'afternoon', 'evening'].map((key) => Number(row[key] || 0))
     if (doses.some((dose) => !Number.isFinite(dose) || dose < 0)) throw new Error(`Enter valid doses in row ${index + 1}.`)
     if (!Number.isInteger(Number(row.days)) || Number(row.days) < 1 || !Number.isInteger(Number(row.quantity)) || Number(row.quantity) < 1 || Number(row.quantity) > 100000) throw new Error(`Enter valid days and quantity in row ${index + 1}.`)
@@ -64,6 +80,8 @@ export function prescriptionPayload(draft) {
       evening: Number(row.evening || 0) > 0,
       quantity: Number(row.quantity),
       unitPrice: Number(row.unitPrice),
+      gstApplicable: Boolean(row.gstApplicable),
+      gstRate: Number(row.gstRate || 0),
       instructions: row.instructions.trim(),
     })),
   }
@@ -143,6 +161,7 @@ export function normalizeMedicineOption(item) {
   return {
     id,
     medicineId: item.medicineId ?? item.MedicineId ?? null,
+    ...normalizeMedicineGst(item),
     name,
     medicineName: name,
     strength,
@@ -416,7 +435,7 @@ export function extractPublicPatientId(record, { allowGenericId = false } = {}) 
   return ''
 }
 
-export function validatePatientSelection(patient, { requireDoctorAndPhone = true, requirePatientId = false } = {}) {
+export function validatePatientSelection(patient, { requirePhone = true, requirePatientId = false } = {}) {
   if (!patient || typeof patient !== 'object') {
     throw new Error('Please select a patient.')
   }
@@ -436,10 +455,7 @@ export function validatePatientSelection(patient, { requireDoctorAndPhone = true
     }
   }
 
-  if (requireDoctorAndPhone) {
-    if (!String(patient.doctorName || '').trim()) {
-      throw new Error('Enter the doctor name.')
-    }
+  if (requirePhone) {
     const phone = String(patient.patientPhone || '').trim()
     if (!phone || !/^\d{10}$/.test(phone)) {
       throw new Error('Patient phone number is required and must be exactly 10 digits.')
@@ -452,7 +468,7 @@ export function validatePatientSelection(patient, { requireDoctorAndPhone = true
 // Dedicated contract for POST/PUT pharmacy/dispensing/drafts.
 export function dispensingDraftPayload(draft, { patientOnly = false, availableMeds = [], requirePatientId = false } = {}) {
   const p = draft.patient
-  validatePatientSelection(p, { requireDoctorAndPhone: true, requirePatientId })
+  validatePatientSelection(p, { requirePhone: true, requirePatientId })
   const integer = (value, min, max, label) => {
     const n = Number(value)
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${label} must be a whole number between ${min} and ${max}.`)
@@ -469,9 +485,10 @@ export function dispensingDraftPayload(draft, { patientOnly = false, availableMe
   if (rows.length > 100) throw new Error('Add no more than 100 medicines.')
   return {
     patientId, patientName: p.patientName.trim(), phoneNumber: String(p.patientPhone).trim(), age,
-    gender: p.patientGender || null, doctorName: p.doctorName.trim(), prescriptionDate: `${p.prescriptionDate}T00:00:00`, notes: p.notes || '',
+    gender: p.patientGender || null, doctorName: String(p.doctorName || '').trim(), prescriptionDate: `${p.prescriptionDate}T00:00:00`, notes: p.notes || '',
     medicines: rows.map((row, i) => {
       const label = `Medicine row ${i + 1}`
+      if (!Number.isFinite(Number(row.gstRate ?? 0)) || Number(row.gstRate ?? 0) < 0 || Number(row.gstRate ?? 0) > 100) throw new Error(`${label}: GST rate must be between 0 and 100.`)
       const matches = availableMeds.filter(m => String(m.name || m.medicineName || '').trim().toLowerCase() === row.medicineName.trim().toLowerCase() && String(m.strength || '').trim().toLowerCase() === String(row.strength || '').trim().toLowerCase())
       const ids = [...new Set(matches.map(m => m.medicineId).filter(id => Number.isInteger(Number(id)) && Number(id) > 0).map(Number))]
       const selected = Number(row.medicineId)
@@ -483,7 +500,7 @@ export function dispensingDraftPayload(draft, { patientOnly = false, availableMe
       const durationDays = integer(row.days, 1, 365, `${label} duration`)
       const effectiveQty = row.quantity !== '' && row.quantity != null ? row.quantity : ((morning + afternoon + evening) * durationDays)
       const quantity = integer(effectiveQty, 1, 100000, `${label} quantity`)
-      return { medicineId, morning, afternoon, evening, durationDays, quantity, instructions: String(row.instructions || '').trim() }
+      return { medicineId, morning, afternoon, evening, durationDays, quantity, gstApplicable: Boolean(row.gstApplicable), gstRate: Number(row.gstRate || 0), instructions: String(row.instructions || '').trim() }
     })
   }
 }

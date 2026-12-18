@@ -540,6 +540,33 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
             balanceDue = Math.Max(0m, bill.GrandTotal - await NetPaid(bill)) } });
     }
 
+    [HttpPost("gateway/attempts/{id:int}/resume")]
+    public async Task<IActionResult> ResumeAttempt(int id, CancellationToken ct)
+    {
+        var attempt = await _db.PharmacyGatewayAttempts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (attempt == null) return NotFound(new { message = "Payment attempt not found." });
+        var (bill, _, error) = await BillAccess(attempt.BillId, "Create");
+        if (error != null || bill == null || bill.PharmacyId != attempt.PharmacyId || bill.BranchId != attempt.BranchId)
+            return StatusCode(403, new { message = "You cannot resume this payment attempt." });
+        if (attempt.Status == "Captured")
+            return Ok(new { data = new { paymentAttemptId = id, status = attempt.Status } });
+        if (attempt.Status != "Pending" || attempt.GatewaySettingsId == null ||
+            (attempt.CashfreeOrderId == null && attempt.CashfreeLinkId == null))
+            return Conflict(new { message = "Check this payment with Cashfree before resuming it.", paymentAttemptId = id, attempt.Status });
+        if (bill.PaymentStatus == "Cancelled" || attempt.Amount > Math.Max(0m, bill.GrandTotal - await NetPaid(bill)))
+            return Conflict(new { message = "The existing checkout exceeds the remaining bill balance. Ask the administrator to resolve it before collecting payment." });
+
+        // Reuse the original server-side key, method, amount and provider reference.
+        // CreateLink validates current permissions/settings and reuses this attempt.
+        return await CreateLink(new PmsGatewayOrderDto
+        {
+            BillId = attempt.BillId,
+            Amount = attempt.Amount,
+            Method = attempt.Method,
+            IdempotencyKey = attempt.IdempotencyKey
+        }, attempt.Method, ct);
+    }
+
     [HttpPost("gateway/attempts/{id:int}/reconcile")]
     public async Task<IActionResult> ReconcileAttempt(int id, CancellationToken ct)
     {
@@ -638,12 +665,12 @@ public sealed class PharmacyGatewayPaymentsController : ControllerBase
         }
         if (!isPaid)
         {
-            if (status is "EXPIRED" or "CANCELLED" or "TERMINATED")
+            if (status is "EXPIRED" or "CANCELLED" or "TERMINATED" or "FAILED")
             {
                 // Older direct QR attempts could be marked EXPIRED without a Cashfree confirmation.
                 var terminalStatus = status == "EXPIRED" && attempt.CashfreeOrderId != null ? "ExpiredConfirmed" : status;
                 await _db.PharmacyGatewayAttempts.Where(x => x.Id == attempt.Id &&
-                        (x.Status == "Pending" || (x.CashfreeOrderId != null && x.Status == "EXPIRED")))
+                        (x.Status == "Pending" || x.Status == "ReconciliationRequired" || (x.CashfreeOrderId != null && x.Status == "EXPIRED")))
                     .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, terminalStatus), ct);
                 return Ok(new { data = new { paymentAttemptId = attempt.Id, providerStatus = status } });
             }

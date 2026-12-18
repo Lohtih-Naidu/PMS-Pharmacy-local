@@ -8,6 +8,7 @@ import {
   deleteMedicine,
   syncDeletedMedicinesWithBackend,
   uploadMedicineImport,
+  downloadMedicineImportTemplate,
   getMedicineImportHistory,
   listPharmacyBranches,
   listMedicineCategories,
@@ -29,6 +30,33 @@ import {
 } from '../../config/api'
 import './Medicines.css'
 
+const TEMPLATE_EXAMPLE_CODE = 'SAMPLE-DELETE-ROW'
+const normalizeTemplateHeader = (value) => String(value).replace(/[^a-z0-9]/gi, '').toLowerCase()
+const templateSample = { medicinecode: TEMPLATE_EXAMPLE_CODE, name: 'Paracetamol', genericname: 'Paracetamol', brandname: 'Example Brand', category: 'Analgesic', dosageform: 'Tablet', strength: '500 mg', manufacturer: 'Example Manufacturer', packsize: '10 tablets', suppliercode: 'SUP-EXAMPLE', suppliername: 'Example Supplier', contactperson: 'Sample Contact', phone: '9876543210', email: 'supplier@example.com', batchnumber: 'EXAMPLE-BATCH', manufacturedate: '2026-01-01', expirydate: '2028-01-01', stockquantity: 100, quantity: 100, purchaseprice: 10, sellingprice: 15, gst: 5, minimumstock: 10, maximumstock: 500, reorderlevel: 20, storagelocation: 'Shelf A1' }
+function isTemplateExample(row) {
+  return Object.entries(row).some(([key, value]) => normalizeTemplateHeader(key) === 'medicinecode' && String(value).trim().toUpperCase() === TEMPLATE_EXAMPLE_CODE)
+}
+async function removeTemplateExamples(file) {
+  if (!/\.xlsx?$/i.test(file.name)) return file
+  const XLSX = await import('xlsx')
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
+  const ws = wb.Sheets[wb.SheetNames[0]]
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
+  const codeIndex = (rows[0] || []).findIndex((h) => normalizeTemplateHeader(h) === 'medicinecode')
+  if (codeIndex < 0) return file
+  let removed = false
+  for (let r = 1; r < rows.length; r++) {
+    if (String(rows[r][codeIndex]).trim().toUpperCase() !== TEMPLATE_EXAMPLE_CODE) continue
+    // Leave an empty row rather than shifting formulas, merged ranges or
+    // cross-sheet references. Empty rows are omitted by the import parser.
+    const range = XLSX.utils.decode_range(ws['!ref'])
+    for (let c = range.s.c; c <= range.e.c; c++) delete ws[XLSX.utils.encode_cell({ r, c })]
+    removed = true
+  }
+  if (!removed && /\.xlsx$/i.test(file.name)) return file
+  return new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], file.name.replace(/\.xls$/i, '.xlsx'), { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+}
+
 function readStoredValue(key) {
   const value = sessionStorage.getItem(key) || localStorage.getItem(key)
   if (!value) return null
@@ -39,7 +67,7 @@ function readStoredValue(key) {
   }
 }
 
-// Exactly the 22 Excel fields
+// Medicine import fields (25 template columns plus local metadata).
 const emptyForm = {
   medicineCode: '',
   name: '',
@@ -393,6 +421,7 @@ export default function Medicines() {
 
   // Import state
   const [importFile, setImportFile] = useState(null)
+  const [templateDownloading, setTemplateDownloading] = useState(false)
   const [importBranchId, setImportBranchId] = useState('')
   const [importMessage, setImportMessage] = useState('')
   const [branchOptions, setBranchOptions] = useState([])
@@ -950,7 +979,7 @@ export default function Medicines() {
     const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
     const firstSheet = workbook.Sheets[workbook.SheetNames[0]]
     const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' })
-    return rows.map(normalizeImportMedicine).filter((row) => row.name)
+    return rows.filter((row) => !isTemplateExample(row)).map(normalizeImportMedicine).filter((row) => row.name)
   }
 
   async function handleFallbackImport(file) {
@@ -1052,7 +1081,8 @@ export default function Medicines() {
       setImportMessage(`Syncing with backend server...`)
 
       // 3. Fire backend upload in parallel (with safe catch so it never stalls)
-      uploadMedicineImport(importFile, {
+      const uploadFile = await removeTemplateExamples(importFile)
+      uploadMedicineImport(uploadFile, {
         branchId: activeBranchId,
         BranchId: activeBranchId,
         pharmacyId: activePharmacy,
@@ -1090,46 +1120,43 @@ export default function Medicines() {
   }
 
   async function handleTemplateDownload() {
+    if (templateDownloading) return
+    setTemplateDownloading(true)
     try {
-      // Download template containing exactly the 22 Excel fields
-      const sampleHeaders = [
-        {
-          MedicineCode: 'MED0001',
-          Name: 'Paracetamol Sample 0001',
-          GenericName: 'Paracetamol',
-          BrandName: 'Brand 1',
-          Category: 'Analgesic',
-          DosageForm: 'Tablet',
-          Strength: '100 mg',
-          Manufacturer: 'Medico Labs',
-          PackSize: '10 Tablets',
-          SupplierCode: 'SUP001',
-          SupplierName: 'Apex Distributors',
-          ContactPerson: 'Ravi Kumar',
-          Phone: '9810000713',
-          Email: 'orders1@supplier-example.com',
-          BatchNumber: 'BAT0001',
-          ManufactureDate: '2026-01-02',
-          ExpiryDate: '2029-01-02',
-          Quantity: 27,
-          PurchasePrice: 23.17,
-          SellingPrice: 28.96,
-          GST: 5,
-          MinimumStock: 11,
-          MaximumStock: 127,
-          ReorderLevel: 16,
-          StorageLocation: 'Rack-1',
-          LastPurchase: '2026-08-13'
-        }
-      ]
+      const response = await downloadMedicineImportTemplate('xlsx')
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}))
+        throw new Error(error.message || error.Message || 'Could not download the medicine template.')
+      }
       const XLSX = await import('xlsx')
-      const ws = XLSX.utils.json_to_sheet(sampleHeaders)
-      const wb = XLSX.utils.book_new()
-      XLSX.utils.book_append_sheet(wb, ws, 'Medicines')
-      XLSX.writeFile(wb, 'medicine_import_template.xlsx')
-      showToast('Medicine import template downloaded successfully.')
+      const templateBuffer = await response.arrayBuffer()
+      const wb = XLSX.read(templateBuffer, { type: 'array', cellStyles: true })
+      const ws = wb.Sheets[wb.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
+      const headers = rows[0] || []
+      const codeIndex = headers.findIndex((h) => normalizeTemplateHeader(h) === 'medicinecode')
+      if (codeIndex < 0) throw new Error('The template is missing its MedicineCode column.')
+      let sampleIndex = rows.findIndex((r, i) => i > 0 && String(r[codeIndex]).trim().toUpperCase() === TEMPLATE_EXAMPLE_CODE)
+      const preserveOriginal = sampleIndex >= 0 && ws[XLSX.utils.encode_cell({ r: sampleIndex, c: codeIndex })]?.c?.length > 0
+      if (sampleIndex < 0) {
+        sampleIndex = rows.length
+        XLSX.utils.sheet_add_aoa(ws, [headers.map((h) => templateSample[normalizeTemplateHeader(h)] ?? '')], { origin: sampleIndex })
+      }
+      const cell = ws[XLSX.utils.encode_cell({ r: sampleIndex, c: codeIndex })]
+      cell.c = [{ a: 'PMS', t: 'Replace the MedicineCode or delete this example row before upload. Unchanged SAMPLE-DELETE-ROW rows are skipped.' }]
+      ws['!cols'] = headers.map((h) => ({ wch: Math.max(18, String(h).length + 3) }))
+      const blob = new Blob([preserveOriginal ? templateBuffer : XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'medicine-import-template.xlsx'
+      anchor.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      showToast('Medicine import template downloaded. Replace or delete the highlighted example row.')
     } catch (error) {
       showToast(error.message || 'Template download failed.', 'error')
+    } finally {
+      setTemplateDownloading(false)
     }
   }
 
@@ -2316,6 +2343,7 @@ export default function Medicines() {
                   <button type="button" className="med-modal-close" onClick={() => setImportOpen(false)}>&times;</button>
                 </div>
                 <div className="med-modal-body" style={{ padding: '24px' }}>
+                  <button type="button" className="med-btn" disabled={templateDownloading} onClick={handleTemplateDownload}>{templateDownloading ? 'Downloading...' : 'Download XLSX Template'}</button>
                   <div style={{ marginBottom: '16px' }}>
                     <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#374151', marginBottom: '6px' }}>
                       Pharmacy Branch

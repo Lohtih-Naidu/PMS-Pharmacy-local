@@ -339,3 +339,7 @@
   .no-print { display: none !important; }
 }
 
+
+.rx-gst-toggle { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.rx-gst-toggle input { width: auto; accent-color: var(--pms-accent, #08a99f); }
+.rx-gst-amount { display: block; text-align: right; font-variant-numeric: tabular-nums; }

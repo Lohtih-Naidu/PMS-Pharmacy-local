@@ -981,4 +981,13 @@ Return approved for restocking.=మళ్లీ నిల్వలో చేర�
 Return cancelled.=వాపసు రద్దు చేయబడింది.
 Return recorded. Eligible medicines were approved for restocking; damaged or expired medicines remain separate.=వాపసు నమోదైంది. అర్హమైన మందులను నిల్వలో చేర్చడానికి ఆమోదించాం; దెబ్బతిన్న లేదా గడువు ముగిసిన మందులు వేరుగా ఉంటాయి.
 Return status was saved. Refresh Medicines to check the latest stock.=వాపసు స్థితి భద్రపరచబడింది. తాజా నిల్వ కోసం మందుల విభాగాన్ని తాజాకరించండి.
+Payment Gateway=చెల్లింపు గేట్‌వే
+Cashfree Payment Gateway=క్యాష్‌ఫ్రీ చెల్లింపు గేట్‌వే
+Subscription Payment Gateway=సబ్‌స్క్రిప్షన్ చెల్లింపు గేట్‌వే
+Search navigation modules=నావిగేషన్ విభాగాలను వెతకండి
+Navigation results=నావిగేషన్ ఫలితాలు
+Quick Navigation=త్వరిత నావిగేషన్
+Matches=సరిపోలినవి
+Current=ప్రస్తుతం
+Super Admin Console=సూపర్ అడ్మిన్ కన్సోల్
 `;

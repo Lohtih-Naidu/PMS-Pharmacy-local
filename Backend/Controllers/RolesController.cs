@@ -146,7 +146,7 @@ public sealed class RolesController(AppDbContext db, PharmacyPermissionChecker p
         OptionalPharmacyId is int pharmacy && await db.Users.AsNoTracking().AnyAsync(x =>
             x.Id == UserId && x.PharmacyId == pharmacy && x.IsActive &&
             x.Role == "PharmacyAdmin" && x.AccountStatus == "Active", ct) &&
-        await permissions.HasPermissionAsync(UserId, "Users", action);
+        await permissions.HasPermissionAsync(UserId, "Roles & Permissions", action);
 
     private async Task<bool> CanDelegate(IEnumerable<ModulePermission> rules)
     {

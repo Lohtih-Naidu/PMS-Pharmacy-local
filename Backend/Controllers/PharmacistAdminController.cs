@@ -605,7 +605,7 @@ public class PharmacistAdminController : PharmacyApiControllerBase
 
         var permissionError =
             await CheckPermission(
-                "Users",
+                "Roles & Permissions",
                 "View");
 
         if (permissionError != null)
@@ -1085,7 +1085,7 @@ public class PharmacistAdminController : PharmacyApiControllerBase
 
         var permissionError =
             await CheckPermission(
-                "Users",
+                "Roles & Permissions",
                 "Edit");
 
         if (permissionError != null)

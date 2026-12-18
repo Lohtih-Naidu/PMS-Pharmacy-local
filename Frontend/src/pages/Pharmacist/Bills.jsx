@@ -1,3 +1,6 @@
+import { preparePaymentQr } from './paymentQr.js'
+import PaymentAttemptRecovery from '../../components/PaymentAttemptRecovery'
+import { paymentConflict, generateQrCheckout, attemptOutcome, paymentFailureMessage } from './paymentAttemptRecovery.js'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
@@ -17,8 +20,12 @@ import {
 import PharmacistLayout from './PharmacistLayout'
 import {
   getBillPaymentStatus,
+  getGatewayInvoiceStatus,
+  reconcilePaymentGatewayAttempt,
+  verifyPaymentGateway,
   getBillPaymentHistory,
   createPaymentGatewayQr,
+  resumePaymentGatewayAttempt,
   getPaymentGatewayAttemptStatus,
   recordManualCashPayment,
   submitBankTransferPayment,
@@ -34,7 +41,15 @@ import {
   simulateQrPayment
 } from '../../config/api'
 import { useToast } from '../../components/ToastProvider'
+import MedicineBillReceipt from '../../components/MedicineBillReceipt'
 import './Payments.css'
+
+function billRows(response) {
+  if (Array.isArray(response)) return response.filter((b) => b && typeof b === 'object').map((b) => ({ ...b, id: b.id ?? b.Id ?? b.billId ?? b.BillId, patientName: b.patientName ?? b.PatientName ?? b.patient?.name, patientPhone: b.patientPhone ?? b.PatientPhone ?? b.phoneNumber ?? b.PhoneNumber ?? b.phone, grandTotal: b.grandTotal ?? b.GrandTotal ?? b.totalAmount ?? b.TotalAmount }))
+  if (!response || typeof response !== 'object') return []
+  for (const key of ['data', 'Data', 'items', 'Items', 'bills', 'Bills', 'results']) if (response[key]) return billRows(response[key])
+  return []
+}
 
 function formatMoney(amount, currency = 'INR') {
   if (amount == null || isNaN(Number(amount))) return '₹0.00'
@@ -98,9 +113,14 @@ export default function Bills() {
   // Cash Form State (POST /api/payments/manual)
   const [cashAmount, setCashAmount] = useState('')
   const [cashNotes, setCashNotes] = useState('')
+  const [cashToUpi, setCashToUpi] = useState(false)
+  const searchSequence = useRef(0)
+  const billRequestSequence = useRef(0)
+  const qrGeneration = useRef(0)
 
   // UPI Dynamic QR State (POST /api/payments/gateway/create-qr)
   const [upiAmount, setUpiAmount] = useState('')
+  const [blockedAttempt, setBlockedAttempt] = useState(null)
   const [qrData, setQrData] = useState(null)
   const [qrTimerRemaining, setQrTimerRemaining] = useState(0)
   const qrPollRef = useRef(null)
@@ -140,7 +160,7 @@ export default function Bills() {
     setLoadingBills(true)
     try {
       const res = await listBills()
-      const items = res?.data?.items || res?.data || res?.items || (Array.isArray(res) ? res : [])
+      const items = billRows(res)
       const safeItems = Array.isArray(items) ? items : []
       setAllBills(safeItems)
       setRecentBills(safeItems.slice(0, 8))
@@ -157,6 +177,7 @@ export default function Bills() {
 
   // Load Bill Live Status & Payment History
   const fetchBillData = useCallback(async (idToFetch) => {
+    const requestSequence = ++billRequestSequence.current
     const rawId = String(idToFetch || '').trim()
     if (!rawId) {
       setBillStatus(null)
@@ -167,16 +188,19 @@ export default function Bills() {
     setStatusLoading(true)
     setStatusError('')
     setHistoryLoading(true)
+    let authoritative = null
 
     try {
       const [statusRes, historyRes] = await Promise.allSettled([
-        getBillPaymentStatus(rawId),
+        getBillPaymentStatus(rawId, { maxRetries: 0, cache: 'no-store' }).catch(() => getGatewayInvoiceStatus(rawId, { maxRetries: 0, cache: 'no-store' })),
         getBillPaymentHistory(rawId)
       ])
 
+      if (requestSequence !== billRequestSequence.current) return null
       if (statusRes.status === 'fulfilled') {
         const payload = statusRes.value?.data || statusRes.value || {}
         setBillStatus(payload)
+        authoritative = payload
         const due = Number(payload.balanceDue ?? payload.grandTotal ?? 0)
         setCashAmount(due > 0 ? String(due) : '')
         setUpiAmount(due > 0 ? String(due) : '')
@@ -197,9 +221,12 @@ export default function Bills() {
     } catch (err) {
       setStatusError(err.message || 'Unable to load bill details.')
     } finally {
-      setStatusLoading(false)
-      setHistoryLoading(false)
+      if (requestSequence === billRequestSequence.current) {
+        setStatusLoading(false)
+        setHistoryLoading(false)
+      }
     }
+    return authoritative
   }, [])
 
   useEffect(() => {
@@ -211,6 +238,7 @@ export default function Bills() {
 
   // QR Polling Cleanup
   const stopQrPolling = useCallback(() => {
+    qrGeneration.current++
     if (qrPollRef.current) {
       clearInterval(qrPollRef.current)
       qrPollRef.current = null
@@ -226,7 +254,7 @@ export default function Bills() {
   }, [stopQrPolling])
 
   // Lookup & Search Existing Bill by Bill ID, Patient Name, or Phone
-  function handleSelectBill(e) {
+  async function handleSelectBill(e) {
     if (e) e.preventDefault()
     const query = String(billIdInput || '').trim()
     if (!query) {
@@ -235,10 +263,10 @@ export default function Bills() {
     }
 
     const qLower = query.toLowerCase()
-    const qDigits = query.replace(/\D/g, '')
+    const qDigits = query.replace(/\D/g, '').slice(-10)
 
     // Search through allBills
-    const matches = allBills.filter((b) => {
+    let matches = allBills.filter((b) => {
       const bId = String(b.id || b.billId || b.billNumber || '').toLowerCase()
       const pName = String(b.patientName || b.patient?.name || b.patient?.fullName || b.customerName || '').toLowerCase()
       const pPhone = String(b.patientPhone || b.phone || b.patient?.patientPhone || b.patient?.phone || '').replace(/\D/g, '')
@@ -251,6 +279,37 @@ export default function Bills() {
       return matchId || matchName || matchPhone
     })
 
+    const sequence = ++searchSequence.current
+    let searchError = ''
+    try {
+      const response = await listBills({ search: qDigits.length === 10 ? qDigits : query, pageSize: 100 })
+      const remote = billRows(response)
+      if (/^\d+$/.test(query) && !remote.some((b) => String(b.id || b.billId) === query)) {
+        try {
+          const result = await getBill(query)
+          const bill = billRows([result?.data?.bill || result?.Data?.Bill || result?.data || result?.Data || result?.bill || result])[0]
+          if (bill?.id || bill?.billId) remote.push(bill)
+        } catch { /* Not a bill ID; retain patient lookup results. */ }
+      }
+      const merged = new Map([...matches, ...remote].map((bill) => [String(bill.id || bill.billId || bill.billNumber), bill]))
+      matches = [...merged.values()]
+    } catch (error) {
+      searchError = error.message || 'Remote bill search failed.'
+    }
+    if (sequence !== searchSequence.current) return
+    stopQrPolling()
+    setQrData(null)
+    setBankNotice(null)
+    billRequestSequence.current++
+    setStatusLoading(false)
+    setHistoryLoading(false)
+    setBillStatus(null)
+    setHistoryItems([])
+    setCashAmount('')
+    setUpiAmount('')
+    setBankAmount('')
+    setActiveBillId('')
+    if (searchError) showToast(searchError, 'error')
     if (matches.length === 1) {
       const targetId = matches[0].id || matches[0].billId || matches[0].billNumber
       setMatchingBills([])
@@ -258,17 +317,20 @@ export default function Bills() {
       setQrData(null)
       setBankNotice(null)
       setActiveBillId(String(targetId))
+      if (String(targetId) === activeBillId) fetchBillData(targetId)
       showToast(`Loaded Bill #${targetId} for ${matches[0].patientName || 'Patient'}.`, 'success')
     } else if (matches.length > 1) {
       setMatchingBills(matches)
       showToast(`Found ${matches.length} matching bills. Select one below.`, 'info')
     } else {
-      // If not matched in loaded list, attempt direct fetch with the query as Bill ID
+      // No match: clear the previous payment context.
       setMatchingBills([])
       stopQrPolling()
       setQrData(null)
       setBankNotice(null)
-      setActiveBillId(query)
+      setActiveBillId('')
+      setParams({}, { replace: true })
+      setStatusError(searchError || 'No matching bills found. Check the patient name, phone number, or bill ID.')
     }
   }
 
@@ -276,14 +338,23 @@ export default function Bills() {
   function handlePaySpecificBill(bId) {
     if (!bId) return
     stopQrPolling()
+    billRequestSequence.current++
+    setBillStatus(null)
+    setHistoryItems([])
     setQrData(null)
     setBankNotice(null)
+    if (String(bId) === activeBillId) fetchBillData(bId)
     setBillIdInput(String(bId))
     setActiveBillId(String(bId))
   }
 
   // 2. Cash Payment (POST /api/payments/manual)
   async function handleCashPayment(e) {
+    if (blockedAttempt?.billId === String(activeBillId)) {
+      e?.preventDefault()
+      showToast('Use Check existing payment to resolve the current Cashfree attempt first.', 'error')
+      return
+    }
     e.preventDefault()
     if (busyRef.current) return
     if (!activeBillId) {
@@ -308,9 +379,16 @@ export default function Bills() {
       const res = await recordManualCashPayment(payload)
       showToast(res?.message || `Cash payment of ${formatMoney(amountNum)} recorded successfully!`)
       setCashNotes('')
-      await fetchBillData(activeBillId)
+      const refreshed = await fetchBillData(activeBillId)
+      const remaining = refreshed?.balanceDue != null ? Math.max(0, Math.round(Number(refreshed.balanceDue) * 100) / 100) : Math.max(0, (Math.round(Number(billStatus?.balanceDue || 0) * 100) - Math.round(amountNum * 100)) / 100)
+      if (cashToUpi && remaining > 0) {
+        setPaymentMode('upi')
+        setUpiAmount(remaining.toFixed(2))
+      }
       loadBillsList()
     } catch (err) {
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
       showToast(err.message || 'Failed to record cash payment.', 'error')
     } finally {
       busyRef.current = false
@@ -342,8 +420,21 @@ export default function Bills() {
         method: 'upi',
         idempotencyKey: createIdempotencyKey('qr')
       }
-      const res = await createPaymentGatewayQr(payload)
-      const data = res?.data || res
+      const res = await generateQrCheckout(payload, blockedAttempt, {
+        create: createPaymentGatewayQr,
+        reconcile: reconcilePaymentGatewayAttempt,
+        status: getPaymentGatewayAttemptStatus,
+        resume: resumePaymentGatewayAttempt,
+      })
+      const response = res?.data || res
+      if (attemptOutcome(response?.status) === 'paid') {
+        setBlockedAttempt(null)
+        await fetchBillData(activeBillId)
+        showToast('The existing payment was already received. Review the updated balance.')
+        return
+      }
+      const data = await preparePaymentQr(response)
+      setBlockedAttempt(null)
       if (!data?.qrImageUrl && !data?.qrId) {
         throw new Error('Gateway did not return a valid QR image URL.')
       }
@@ -358,21 +449,39 @@ export default function Bills() {
       qrTimerRef.current = setInterval(() => {
         setQrTimerRemaining((prev) => {
           if (prev <= 1) {
-            stopQrPolling()
+            clearInterval(qrTimerRef.current)
+            qrTimerRef.current = null
             return 0
           }
           return prev - 1
         })
       }, 1000)
 
+      const generation = qrGeneration.current
+      let pollInProgress = false
       const attemptId = data.paymentAttemptId || data.qrId
       qrPollRef.current = setInterval(async () => {
+        if (pollInProgress || generation !== qrGeneration.current) return
+        pollInProgress = true
         try {
           if (attemptId) {
             const attemptStatusRes = await getPaymentGatewayAttemptStatus(attemptId)
-            const attemptData = attemptStatusRes?.data || attemptStatusRes
+            let attemptData = attemptStatusRes?.data || attemptStatusRes
+            const pending = /^(pending|created|processing|expired|reconciliationrequired)$/i.test(String(attemptData?.status || ''))
+            if (pending) {
+              const reconciled = await reconcilePaymentGatewayAttempt(attemptId).catch(() => verifyPaymentGateway({ paymentAttemptId: attemptId }))
+              attemptData = reconciled?.data || reconciled
+            }
+            if (generation !== qrGeneration.current) return
             const st = String(attemptData?.status || '').toLowerCase()
-            if (st === 'success' || st === 'paid' || st === 'completed') {
+            if (/^(cancelled|terminated|expiredconfirmed|failed)$/.test(st)) {
+              stopQrPolling()
+              showToast('The payment attempt ended without a confirmed payment.', 'error')
+              setQrData(null)
+              await fetchBillData(activeBillId)
+              return
+            }
+            if (st === 'success' || st === 'paid' || st === 'completed' || st === 'captured') {
               stopQrPolling()
               showToast('UPI Payment received successfully!')
               setQrData(null)
@@ -381,19 +490,22 @@ export default function Bills() {
               return
             }
           }
-          const latestBill = await getBillPaymentStatus(activeBillId)
+          const latestBill = await getBillPaymentStatus(activeBillId, { maxRetries: 0, cache: 'no-store' }).catch(() => getGatewayInvoiceStatus(activeBillId, { maxRetries: 0, cache: 'no-store' }))
+          if (generation !== qrGeneration.current) return
           const billData = latestBill?.data || latestBill
-          if (String(billData?.status).toLowerCase() === 'paid' || Number(billData?.balanceDue) <= 0) {
+          if (String(billData?.status).toLowerCase() === 'paid' || (billData?.balanceDue != null && Number.isFinite(Number(billData.balanceDue)) && Number(billData.balanceDue) <= 0)) {
             stopQrPolling()
             showToast('UPI Payment verified successfully!')
             setQrData(null)
             fetchBillData(activeBillId)
             loadBillsList()
           }
-        } catch {}
+        } catch {} finally { pollInProgress = false }
       }, 3000)
     } catch (err) {
-      showToast(err.message || 'Failed to generate UPI QR code.', 'error')
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
+      showToast(paymentFailureMessage(err), 'error')
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -424,6 +536,11 @@ export default function Bills() {
 
   // 4. Bank Transfer (POST /api/payments/bank-transfers)
   async function handleBankTransferSubmit(e) {
+    if (blockedAttempt?.billId === String(activeBillId)) {
+      e?.preventDefault()
+      showToast('Use Check existing payment to resolve the current Cashfree attempt first.', 'error')
+      return
+    }
     e.preventDefault()
     if (busyRef.current) return
     if (!activeBillId) {
@@ -461,6 +578,8 @@ export default function Bills() {
       await fetchBillData(activeBillId)
       loadBillsList()
     } catch (err) {
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
       showToast(err.message || 'Failed to submit bank transfer.', 'error')
     } finally {
       busyRef.current = false
@@ -658,7 +777,7 @@ export default function Bills() {
               <div className="pm-input-group">
                 <FiSearch />
                 <input
-                  type="text"
+                  type="search"
                   className="pm-input"
                   placeholder="Enter Bill ID, Patient Name, or Mobile Number..."
                   value={billIdInput}
@@ -716,8 +835,7 @@ export default function Bills() {
                         cursor: 'pointer'
                       }}
                       onClick={() => {
-                        setActiveBillId(String(bId))
-                        setBillIdInput(String(bId))
+                        handlePaySpecificBill(bId)
                         setMatchingBills([])
                       }}
                     >
@@ -742,8 +860,7 @@ export default function Bills() {
                     key={bId}
                     className="pm-quick-pill"
                     onClick={() => {
-                      setBillIdInput(String(bId))
-                      setActiveBillId(String(bId))
+                      handlePaySpecificBill(bId)
                     }}
                     style={{
                       background: isCurrent ? '#0284c7' : undefined,
@@ -781,7 +898,7 @@ export default function Bills() {
                   </div>
                   <div className="pm-actions">
                     <span className={`pm-badge is-${billStatusBadge}`}>
-                      {billStatus?.status || (balanceDue <= 0 ? 'Paid' : 'Unpaid')}
+                      {!billStatus ? 'Awaiting status' : billStatus.status || (balanceDue <= 0 ? 'Paid' : 'Unpaid')}
                     </span>
                     <button
                       type="button"
@@ -813,8 +930,18 @@ export default function Bills() {
                   </div>
                 )}
 
+                {blockedAttempt?.billId === String(activeBillId) && <PaymentAttemptRecovery
+                  key={blockedAttempt.billId + ':' + blockedAttempt.paymentAttemptId}
+                  attempt={blockedAttempt}
+                  onRefresh={() => fetchBillData(activeBillId)}
+                  onResolved={async outcome => {
+                    await fetchBillData(activeBillId)
+                    setBlockedAttempt(null)
+                    showToast(outcome === 'paid' ? 'Existing payment verified. Review the refreshed balance before collecting more money.' : 'Cashfree confirmed the previous checkout has ended. You can retry payment for the remaining balance.')
+                  }}
+                />}
                 {/* Multi-mode Payment Area (Only when balanceDue > 0) */}
-                {balanceDue > 0 ? (
+                {statusLoading || !billStatus ? <p>{statusError || 'Loading confirmed bill details...'}</p> : balanceDue > 0 ? (
                   <div className="pm-payment-layout">
                     {/* Mode Selector */}
                     <div className="pm-mode-selector">
@@ -900,6 +1027,7 @@ export default function Bills() {
                             />
                           </label>
 
+                          <label className="pm-split-toggle"><input type="checkbox" checked={cashToUpi} onChange={(e) => setCashToUpi(e.target.checked)} /><span>Collect the remaining balance by UPI after recording cash</span></label>
                           <button
                             type="submit"
                             className="pm-button pm-primary pm-cash-confirm-btn"
@@ -949,6 +1077,7 @@ export default function Bills() {
                             </form>
                           ) : (
                             <div className="pm-qr-container">
+                              <p>Checkout amount: {formatMoney(qrData.amount)}{qrData.checkoutType === 'hosted_link_qr' ? ' - Scan to open Cashfree checkout' : ' - Scan to pay'}</p>
                               <div className="pm-qr-frame">
                                 {qrData.qrImageUrl ? (
                                   <img
@@ -983,7 +1112,7 @@ export default function Bills() {
                                     setQrData(null)
                                   }}
                                 >
-                                  <FiX /> Cancel QR
+                                  <FiX /> Close QR
                                 </button>
                                 <button
                                   type="button"
@@ -1082,6 +1211,8 @@ export default function Bills() {
                 )}
 
                 {/* Payment History Table (GET /api/payments/bills/{billId}/history) */}
+                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} />}
+
                 <div style={{ marginTop: '24px' }}>
                   <div className="pm-card-heading">
                     <h3>Payment History ({historyTotal})</h3>

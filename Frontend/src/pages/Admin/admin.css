@@ -1573,3 +1573,7 @@ button.btn-secondary:hover {
     .med-catalogue-header .med-btn
   ) { width: 100%; }
 }
+
+@media (min-width: 961px) {
+  .branch-admin-content > * { max-width: none; min-width: 0; }
+}

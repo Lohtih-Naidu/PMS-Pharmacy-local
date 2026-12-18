@@ -1,3 +1,6 @@
+import { preparePaymentQr } from './paymentQr.js'
+import PaymentAttemptRecovery from '../../components/PaymentAttemptRecovery'
+import { paymentConflict, generateQrCheckout, attemptOutcome, paymentFailureMessage } from './paymentAttemptRecovery.js'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
 import {
@@ -20,6 +23,8 @@ import {
   getBillPaymentStatus,
   getBillPaymentHistory,
   createPaymentGatewayQr,
+  reconcilePaymentGatewayAttempt,
+  resumePaymentGatewayAttempt,
   getPaymentGatewayAttemptStatus,
   recordManualCashPayment,
   submitBankTransferPayment,
@@ -33,6 +38,7 @@ import {
   simulateQrPayment
 } from '../../config/api'
 import { useToast } from '../../components/ToastProvider'
+import MedicineBillReceipt from '../../components/MedicineBillReceipt'
 import './Payments.css'
 
 function formatMoney(amount, currency = 'INR') {
@@ -105,6 +111,7 @@ export default function PharmacistPayments() {
 
   // UPI Dynamic QR State (POST /api/payments/gateway/create-qr)
   const [upiAmount, setUpiAmount] = useState('')
+  const [blockedAttempt, setBlockedAttempt] = useState(null)
   const [qrData, setQrData] = useState(null) // { qrImageUrl, qrId, expiresAt, paymentAttemptId, status }
   const [qrTimerRemaining, setQrTimerRemaining] = useState(0)
   const qrPollRef = useRef(null)
@@ -268,6 +275,11 @@ export default function PharmacistPayments() {
 
   // 1. Submit Cash Payment (POST /api/payments/manual)
   async function handleCashPayment(e) {
+    if (blockedAttempt?.billId === String(activeBillId)) {
+      e?.preventDefault()
+      showToast('Use Check existing payment to resolve the current Cashfree attempt first.', 'error')
+      return
+    }
     e.preventDefault()
     if (!activeBillId) {
       showToast('Please select or generate a bill first.', 'error')
@@ -293,6 +305,8 @@ export default function PharmacistPayments() {
       await fetchBillData(activeBillId)
       loadRecentBills()
     } catch (err) {
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
       showToast(err.message || 'Failed to record cash payment.', 'error')
     } finally {
       setBusy(false)
@@ -321,8 +335,21 @@ export default function PharmacistPayments() {
         method: 'upi',
         idempotencyKey: createIdempotencyKey('qr')
       }
-      const res = await createPaymentGatewayQr(payload)
-      const data = res?.data || res
+      const res = await generateQrCheckout(payload, blockedAttempt, {
+        create: createPaymentGatewayQr,
+        reconcile: reconcilePaymentGatewayAttempt,
+        status: getPaymentGatewayAttemptStatus,
+        resume: resumePaymentGatewayAttempt,
+      })
+      const response = res?.data || res
+      if (attemptOutcome(response?.status) === 'paid') {
+        setBlockedAttempt(null)
+        await fetchBillData(activeBillId)
+        showToast('The existing payment was already received. Review the updated balance.')
+        return
+      }
+      const data = await preparePaymentQr(response)
+      setBlockedAttempt(null)
       if (!data?.qrImageUrl && !data?.qrId) {
         throw new Error('Gateway did not return a valid QR image URL.')
       }
@@ -377,7 +404,9 @@ export default function PharmacistPayments() {
         }
       }, 3000)
     } catch (err) {
-      showToast(err.message || 'Failed to generate UPI QR code.', 'error')
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
+      showToast(paymentFailureMessage(err), 'error')
     } finally {
       setBusy(false)
     }
@@ -405,6 +434,11 @@ export default function PharmacistPayments() {
 
   // 3. Submit Bank Transfer (POST /api/payments/bank-transfers)
   async function handleBankTransferSubmit(e) {
+    if (blockedAttempt?.billId === String(activeBillId)) {
+      e?.preventDefault()
+      showToast('Use Check existing payment to resolve the current Cashfree attempt first.', 'error')
+      return
+    }
     e.preventDefault()
     if (!activeBillId) {
       showToast('Please select or generate a bill first.', 'error')
@@ -440,6 +474,8 @@ export default function PharmacistPayments() {
       await fetchBillData(activeBillId)
       loadRecentBills()
     } catch (err) {
+      const conflict = paymentConflict(err, activeBillId)
+      if (conflict) setBlockedAttempt(conflict)
       showToast(err.message || 'Failed to submit bank transfer.', 'error')
     } finally {
       setBusy(false)
@@ -752,6 +788,16 @@ export default function PharmacistPayments() {
                   </div>
                 )}
 
+                {blockedAttempt?.billId === String(activeBillId) && <PaymentAttemptRecovery
+                  key={blockedAttempt.billId + ':' + blockedAttempt.paymentAttemptId}
+                  attempt={blockedAttempt}
+                  onRefresh={() => fetchBillData(activeBillId)}
+                  onResolved={async outcome => {
+                    await fetchBillData(activeBillId)
+                    setBlockedAttempt(null)
+                    showToast(outcome === 'paid' ? 'Existing payment verified. Review the refreshed balance before collecting more money.' : 'Cashfree confirmed the previous checkout has ended. You can retry payment for the remaining balance.')
+                  }}
+                />}
                 {/* Multi-mode Payment Area (Only needed if balanceDue > 0) */}
                 {balanceDue > 0 ? (
                   <div className="pm-payment-layout">
@@ -888,6 +934,7 @@ export default function PharmacistPayments() {
                             </form>
                           ) : (
                             <div className="pm-qr-container">
+                              <p>Checkout amount: {formatMoney(qrData.amount)}{qrData.checkoutType === 'hosted_link_qr' ? ' - Scan to open Cashfree checkout' : ' - Scan to pay'}</p>
                               <div className="pm-qr-frame">
                                 {qrData.qrImageUrl ? (
                                   <img
@@ -922,7 +969,7 @@ export default function PharmacistPayments() {
                                     setQrData(null)
                                   }}
                                 >
-                                  <FiX /> Cancel QR
+                                  <FiX /> Close QR
                                 </button>
                                 <button
                                   type="button"
@@ -1021,6 +1068,8 @@ export default function PharmacistPayments() {
                 )}
 
                 {/* Payment History Table (GET /api/payments/bills/{billId}/history) */}
+                {billStatusBadge === 'paid' && Number.isFinite(Number(billStatus?.balanceDue)) && Number(billStatus.balanceDue) === 0 && <MedicineBillReceipt billId={activeBillId} status={billStatus} />}
+
                 <div style={{ marginTop: '24px' }}>
                   <div className="pm-card-heading">
                     <h3>Payment History ({historyTotal})</h3>

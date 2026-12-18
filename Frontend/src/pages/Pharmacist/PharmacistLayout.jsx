@@ -16,7 +16,7 @@ function Icon({ children }) {
   return <svg className="branch-admin-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">{children}</svg>
 }
 
-function PharmacistLayout({ activeLabel, title, subtitle, headerAction, children }) {
+function PharmacistLayout({ activeLabel, title, subtitle, headerAction, connectionStatus, children }) {
   const [open, setOpen] = useState(false)
   const [tableDensity, setTableDensity] = useState(() => getPharmacistDashboardPreferences().tableDensity)
 
@@ -63,7 +63,7 @@ function PharmacistLayout({ activeLabel, title, subtitle, headerAction, children
           <div className="header-right-actions">
             <ThemeToggle />
             <NotificationBell role="pharmacist" path="/pharmacist/notifications" />
-            <UserProfileMenu roleType="pharmacist" />
+            <UserProfileMenu roleType="pharmacist" connectionStatus={connectionStatus} />
           </div>
         </header>
 

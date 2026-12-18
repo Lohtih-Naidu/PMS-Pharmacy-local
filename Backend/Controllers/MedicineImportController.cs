@@ -5,6 +5,7 @@ using AuthDemo.Data;
 using Microsoft.EntityFrameworkCore;
 using AuthDemo.Helpers;
 using AuthDemo.Services.Interfaces;
+using AuthDemo.Services;
 using ClosedXML.Excel;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -19,9 +20,8 @@ public class MedicineImportController : ControllerBase
     private const long MaximumUploadSize = 20_000_000;
 
     // =====================================================
-    // MEDICINE IMPORT TEMPLATE - 22 SUGGESTED COLUMNS
-    // These are column names only.
-    // No medicine data is hardcoded in backend.
+    // MEDICINE IMPORT TEMPLATE - 25 COLUMNS
+    // XLSX includes a marked guidance row; CSV contains headers only.
     // =====================================================
 
     private static readonly string[] RequiredColumns =
@@ -116,7 +116,7 @@ public class MedicineImportController : ControllerBase
     }
 
     // =====================================================
-    // DOWNLOAD EMPTY MEDICINE IMPORT TEMPLATE
+    // DOWNLOAD MEDICINE IMPORT TEMPLATE
     //
     // CSV:
     // GET /api/medicine-import/template?format=csv
@@ -124,8 +124,7 @@ public class MedicineImportController : ControllerBase
     // XLSX:
     // GET /api/medicine-import/template?format=xlsx
     //
-    // Template contains ONLY 22 column headers.
-    // No medicine records are hardcoded.
+    // Template contains 25 columns and XLSX includes a removable example.
     // =====================================================
 
     [HttpGet("template")]
@@ -191,7 +190,20 @@ public class MedicineImportController : ControllerBase
                     RequiredColumns[columnIndex];
             }
 
-            // Header formatting only.
+            string[] sample = {
+                MedicineImportService.ExampleTemplateMedicineCode, "Paracetamol", "Paracetamol", "Example Brand", "Analgesic", "Tablet", "500 mg", "Example Manufacturer", "10 tablets",
+                "SUP-EXAMPLE", "Example Supplier", "Sample Contact", "9876543210", "supplier@example.com", "EXAMPLE-BATCH", "2026-01-01", "2028-01-01", "100", "10", "15", "5", "10", "500", "20", "Shelf A1"
+            };
+            for (var i = 0; i < sample.Length; i++)
+            {
+                if (i >= 17 && i <= 23) worksheet.Cell(2, i + 1).Value = decimal.Parse(sample[i], System.Globalization.CultureInfo.InvariantCulture);
+                else worksheet.Cell(2, i + 1).Value = sample[i];
+            }
+            worksheet.Range(2, 1, 2, RequiredColumns.Length).Style.Fill.BackgroundColor = XLColor.LightYellow;
+            worksheet.Row(2).Style.Font.Italic = true;
+            worksheet.Cell(2, 1).CreateComment().AddText("Replace the MedicineCode or delete this example row before upload. Unchanged SAMPLE-DELETE-ROW rows are skipped.");
+
+            // Header formatting.
             worksheet.Row(1).Style.Font.Bold = true;
 
             worksheet

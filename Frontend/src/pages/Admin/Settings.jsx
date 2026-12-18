@@ -5,10 +5,11 @@ import { LANGUAGES, setLanguage, useLanguage } from '../../i18n/language'
 import AdminLayout from './AdminLayout'
 import {
   getPharmacySettings, updatePharmacySettings, getPharmacyAdminAssignmentStatus, scopedKey,
-  getPharmacyGatewaySettings, updatePharmacyGatewaySettings, getPharmacyBankDetails, updatePharmacyBankDetails,
+  getBranchPaymentSettings, getBranchPaymentSettingsStatus, updateBranchPaymentSettings, getPharmacyBankDetails, updatePharmacyBankDetails,
   listBranchPaymentSettings, verifyBranchPaymentSettings,
   getAdminNotificationSettings, updateAdminNotificationSettings, sendAdminTestNotificationEmail,
 } from '../../config/api'
+import MedicineBillSettings from '../../components/MedicineBillSettings'
 import './Settings.css'
 
 const SETTINGS_TABS = ['Pharmacy Information', 'Business Settings', 'Inventory Settings', 'Sales & Purchase', 'Notifications', 'Payment Gateway', 'Language']
@@ -24,6 +25,27 @@ function readStoredValue(key) {
   } catch {
     return value
   }
+}
+
+async function readGatewayStatus(branchId) {
+  try { return await getBranchPaymentSettingsStatus(branchId) }
+  catch (error) {
+    if (error?.status !== 404 && error?.response?.status !== 404) throw error
+    // This fork exposes configuration flags on GET /branches/{id}.
+    return getBranchPaymentSettings(branchId)
+  }
+}
+
+async function resolvePaymentBranch() {
+  const assignment = readStoredValue('pharmacyAdminAssignment') || {}
+  const branch = assignment.branch || assignment.Branch || {}
+  const storedId = assignment.publicBranchId || assignment.branchId || assignment.BranchId || branch.publicBranchId || branch.publicId || branch.branchId || branch.id
+  if (storedId) return storedId
+  const response = await listBranchPaymentSettings()
+  const root = response?.data || response
+  const branches = root?.items || root?.Items || (Array.isArray(root) ? root : [])
+  if (branches.length === 1 && branches[0]?.branchId) return branches[0].branchId
+  throw new Error('No assigned branch could be resolved. Select an assigned branch before configuring Cashfree.')
 }
 
 function firstValue(...values) {
@@ -59,6 +81,7 @@ function normalizeBackendSettings(response = {}) {
       stockManagement: source?.stockManagement ?? source?.StockManagement ?? source?.stockManagementEnabled ?? source?.StockManagementEnabled,
       batchTracking: source?.batchTracking ?? source?.BatchTracking ?? source?.batchExpiryTrackingEnabled ?? source?.BatchExpiryTrackingEnabled,
       maxDiscount: firstValue(source?.maxDiscount, source?.MaxDiscount, source?.maximumAllowedDiscount, source?.MaximumAllowedDiscount),
+      billTemplate: source?.billTemplate ?? source?.BillTemplate,
       invoiceSettings: firstValue(source?.invoiceSettings, source?.InvoiceSettings, source?.salesInvoiceDetails, source?.SalesInvoiceDetails),
       autoReorder: source?.autoReorder ?? source?.AutoReorder ?? source?.automaticReorderingEnabled ?? source?.AutomaticReorderingEnabled,
       returnWindowDays: firstValue(source?.returnWindowDays, source?.ReturnWindowDays),
@@ -144,6 +167,7 @@ export default function Settings() {
   })
   const [paymentLoading, setPaymentLoading] = useState(false)
   const [paymentConfigured, setPaymentConfigured] = useState(false)
+  const [savedGatewayEnvironment, setSavedGatewayEnvironment] = useState(null)
   const [paymentSaving, setPaymentSaving] = useState(false)
   const [paymentVerifying, setPaymentVerifying] = useState(false)
   const [paymentSettings, setPaymentSettings] = useState({
@@ -203,12 +227,16 @@ export default function Settings() {
     let active = true
     setPaymentLoading(true)
     setPaymentFeedback('')
-    Promise.all([getPharmacyGatewaySettings(), getPharmacyBankDetails()])
+    resolvePaymentBranch().then(async (branchId) => {
+      const [gateway, status, bank] = await Promise.all([getBranchPaymentSettings(branchId), readGatewayStatus(branchId), getPharmacyBankDetails()])
+      return [{ data: { ...(gateway?.data || gateway), ...(status?.data || status) } }, bank]
+    })
       .then(([gatewayResponse, bankResponse]) => {
         if (!active) return
         const gateway = gatewayResponse?.data || gatewayResponse || {}
         const methods = gateway.methods || {}
         setPaymentConfigured(Boolean(gateway.configured))
+        setSavedGatewayEnvironment(gateway.environment === 'Live' ? 'Live' : 'Test')
         setPaymentSettings((current) => ({
           ...current,
           merchantName: gateway.merchantName || settings.pharmacyName || '',
@@ -656,11 +684,18 @@ export default function Settings() {
 
   async function savePaymentConfiguration() {
     if (paymentSavingRef.current) return
+    if (paymentConfigured && savedGatewayEnvironment && paymentSettings.environment !== savedGatewayEnvironment && (!paymentSettings.cashfreeAppId.trim() || !paymentSettings.cashfreeSecretKey.trim())) {
+      const message = 'Enter the App ID and Secret Key for the selected environment before switching Test/Live. Existing attempts still require their original merchant configuration.'
+      setPaymentFeedback(message)
+      showToast(message, 'error')
+      return
+    }
     paymentSavingRef.current = true
     setPaymentSaving(true)
     setPaymentFeedback('')
-      try {
-      const response = await updatePharmacyGatewaySettings({
+    try {
+      const branchId = await resolvePaymentBranch()
+      const response = await updateBranchPaymentSettings(branchId, {
         ...paymentSettings,
         merchantName: paymentSettings.merchantName.trim(),
         cashfreeAppId: paymentSettings.cashfreeAppId.trim() || null,
@@ -669,6 +704,8 @@ export default function Settings() {
       })
       const gateway = response?.data || response || {}
       setPaymentConfigured(Boolean(gateway.configured ?? true))
+      setSavedGatewayEnvironment(paymentSettings.environment)
+      setPaymentSettings((current) => ({ ...current, cashfreeSecretKey: '', cashfreeWebhookSecret: '' }))
 
       const hasBankFields = Object.entries(bankDetails).some(([key, value]) => key !== 'accountNumber' && String(value || '').trim()) || bankDetails.accountNumber.trim()
       if (hasBankFields) {
@@ -701,18 +738,13 @@ export default function Settings() {
   }
 
   async function verifyPaymentGateway() {
-    const assignment = readStoredValue('pharmacyAdminAssignment') || {}
-    const branch = assignment.branch || {}
     setPaymentVerifying(true)
     setPaymentFeedback('')
-      try {
-      let branchId = assignment.branchId || assignment.publicBranchId || branch.branchId || branch.publicId
-      if (!branchId) {
-        const branchesResponse = await listBranchPaymentSettings()
-        const branches = branchesResponse?.data?.items || branchesResponse?.items || []
-        branchId = branches[0]?.branchId
-      }
-      if (!branchId) throw new Error('No branch was found for this pharmacy, so Cashfree could not be verified.')
+    try {
+      const branchId = await resolvePaymentBranch()
+      const response = await readGatewayStatus(branchId)
+      const status = response?.data || response || {}
+      if (!(status.credentialConfigured ?? status.credentialsConfigured ?? status.credentialsReadyForTest ?? false)) throw new Error('Save the Cashfree App ID and Secret Key before verifying credentials.')
       await verifyBranchPaymentSettings(branchId)
       setPaymentFeedback('Cashfree merchant credentials verified successfully.')
       showToast('Cashfree credentials verified successfully.')
@@ -1056,6 +1088,7 @@ export default function Settings() {
                   <svg viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
                   Sales & Purchase Settings
                 </h2>
+                <MedicineBillSettings value={settings.billTemplate} onChange={value => handleChange('billTemplate', value)} />
                 <div className="settings-form-grid" style={{ marginBottom: '20px' }}>
                   <div className="settings-form-group">
                     <label>Maximum Allowed Discount (%) <span className="req-star" style={{ color: '#ef4444', marginLeft: '3px' }}>*</span></label>

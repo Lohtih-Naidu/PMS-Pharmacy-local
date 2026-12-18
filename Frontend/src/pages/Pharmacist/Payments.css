@@ -644,3 +644,6 @@
     grid-template-columns: 1fr;
   }
 }
+
+.pm-split-toggle { display: flex; align-items: center; gap: 10px; color: var(--pms-text, #0c2340); line-height: 1.5; cursor: pointer; }
+.pm-split-toggle input { flex: none; width: 18px; height: 18px; accent-color: var(--pms-accent, #08a99f); }

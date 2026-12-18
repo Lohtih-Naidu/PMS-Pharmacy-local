@@ -1,0 +1,12 @@
+.medicine-receipt { margin: 20px 0; padding: 24px; border: 1px solid #cbd5e1; border-radius: 12px; background: #fff; color: #172033; }
+.medicine-receipt header { text-align: center; }
+.medicine-receipt header img { max-width: 120px; max-height: 70px; object-fit: contain; }
+.medicine-receipt p { font-size: 13px; overflow-wrap: anywhere; }
+.medicine-receipt-scroll { overflow-x: auto; }
+.medicine-receipt table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.medicine-receipt th,.medicine-receipt td { text-align: left; padding: 9px; border-bottom: 1px solid #cbd5e1; }
+.medicine-receipt small { display: block; }
+.medicine-receipt dl { max-width: 360px; margin-left: auto; }
+.medicine-receipt dl div { display: flex; justify-content: space-between; gap: 20px; padding: 4px; }
+.medicine-receipt dd { margin: 0; }
+.medicine-receipt.is-compact { max-width: 620px; margin-inline: auto; padding: 14px; }

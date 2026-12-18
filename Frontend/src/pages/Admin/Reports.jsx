@@ -1,11 +1,11 @@
-import { useEffect, useState, useMemo } from 'react'
+import { reportRows, reportDateDefaults, validateReportDates, normalizeReportRow, ADMIN_REPORT_COLUMNS, csvReport } from '../reportData'
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react'
 import { useToast } from '../../components/ToastProvider'
 import AdminLayout from './AdminLayout'
 import {
   getDailySalesReport,
   getPharmacyAlerts,
   getPharmacyAuditLogs,
-  getPharmacyAdminDashboard,
   getPharmacyExpiryReport,
   getPharmacyPayments,
   getPharmacyPurchasesReport,
@@ -15,42 +15,6 @@ import {
   getPharmacyTopSellingReport
 } from '../../config/api'
 import './Reports.css'
-
-function readStoredValue(key) {
-  const value = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null) || 
-                (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null)
-  if (!value) return null
-  try {
-    return JSON.parse(value)
-  } catch {
-    return value
-  }
-}
-
-const normalizeList = (response) => {
-  if (Array.isArray(response)) return response
-  const data = response?.data ?? response
-  if (Array.isArray(data)) return data
-  if (Array.isArray(data?.items)) return data.items
-  if (Array.isArray(data?.results)) return data.results
-  if (Array.isArray(data?.records)) return data.records
-  if (Array.isArray(data?.logs)) return data.logs
-  if (Array.isArray(data?.bills)) return data.bills
-  if (Array.isArray(data?.payments)) return data.payments
-  if (Array.isArray(data?.medicines)) return data.medicines
-  if (Array.isArray(data?.suppliers)) return data.suppliers
-  if (Array.isArray(data?.orders)) return data.orders
-  if (Array.isArray(data?.transfers)) return data.transfers
-  if (Array.isArray(data?.sales)) return data.sales
-  if (Array.isArray(response?.items)) return response.items
-  if (Array.isArray(response?.results)) return response.results
-  return []
-}
-
-const IGNORED_KEYS = new Set([
-  'clinicId', 'clinic', 'branch', '__v', 'password', 'hash', 'salt',
-  'deletedAt', 'updatedAt', 'systemAction', 'isLoginActivity'
-])
 
 function formatHeaderName(key) {
   const MAP = {
@@ -106,8 +70,8 @@ function formatCellValue(val, key) {
       if (!isNaN(d.getTime())) return d.toLocaleString()
     }
   }
-  if (sKey.includes('amount') || sKey.includes('price') || sKey === 'total' || sKey === 'grandtotal' || sKey === 'sales') {
-    if (!isNaN(Number(val)) && Number(val) > 0 && !sKey.includes('id') && !sKey.includes('code') && !sKey.includes('qty') && !sKey.includes('quantity')) {
+  if (sKey.includes('amount') || sKey.includes('price') || sKey === 'total' || sKey === 'grandtotal' || ['sales', 'totalsales', 'net', 'gross', 'gst', 'discount'].includes(sKey)) {
+    if (!isNaN(Number(val)) && Number.isFinite(Number(val)) && !sKey.includes('id') && !sKey.includes('code') && !sKey.includes('qty') && !sKey.includes('quantity')) {
       return `₹${Number(val).toLocaleString('en-IN')}`
     }
   }
@@ -121,53 +85,49 @@ export default function Reports() {
   const [loading, setLoading] = useState(false)
   const [selectedReportTitle, setSelectedReportTitle] = useState('')
 
-  const [pharmacyInfo, setPharmacyInfo] = useState({
-    name: 'Pharmacy Console',
-    branch: 'Main Branch',
-    phone: '-',
-    email: '-',
-    address: '-',
-    status: 'Active'
-  })
+  const [from, setFrom] = useState(() => reportDateDefaults().from)
+  const [to, setTo] = useState(() => reportDateDefaults().to)
+  const [days, setDays] = useState(30)
+  const [take, setTake] = useState(20)
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [reportError, setReportError] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const requestRef = useRef(0)
+  const inFlightRef = useRef(false)
+  const activeReport = useRef({ title: 'Sales Report', fn: getPharmacySalesReport })
 
-  useEffect(() => {
-    const user = readStoredValue('pharmacyAdminUser') || {}
-    const assignment = readStoredValue('pharmacyAdminAssignment') || {}
-    setPharmacyInfo({
-      name: assignment?.pharmacyName || assignment?.pharmacy?.name || assignment?.hospitalName || assignment?.hospital?.name || 'Pharmacy Console',
-      branch: assignment?.branchName || assignment?.branch?.name || 'Main Branch',
-      phone: user?.phone || user?.mobile || assignment?.phone || '-',
-      email: user?.email || assignment?.email || '-',
-      address: assignment?.address || assignment?.location || '-',
-      status: assignment?.status || 'Active'
-    })
-    // Automatically load Sales Report on initial render
-    runReport('Sales Report', getPharmacySalesReport)
-  }, [])
-
-  async function runReport(reportName, reportFn) {
+  const runReport = useCallback(async (reportName, reportFn, background = false) => {
+    if (background && inFlightRef.current) return
+    activeReport.current = { title: reportName, fn: reportFn }
+    const requestId = ++requestRef.current
+    inFlightRef.current = true
     setLoading(true)
     setSelectedReportTitle(reportName)
+    setItems([])
     try {
-      const toDate = new Date()
-      const fromDate = new Date(toDate)
-      fromDate.setDate(fromDate.getDate() - 30)
-      const params = {
-        from: fromDate.toISOString().split('T')[0],
-        to: toDate.toISOString().split('T')[0],
-        ...(searchId.trim() ? { search: searchId.trim() } : {}),
-      }
+      const snapshot = ['Stock Summary', 'Alerts & Notifications', 'Expiry Report'].includes(reportName)
+      if (!snapshot) validateReportDates(from, to)
+      const params = snapshot ? (reportName === 'Expiry Report' ? { days: Number(days) } : {})
+        : reportName === 'Daily Sales' ? { range: '30d', timezone: 'Asia/Kolkata', date: to }
+        : { from, to, ...(reportName === 'Top Selling Products' ? { take: Number(take) } : {}) }
+      if (searchId.trim()) params.search = searchId.trim()
       const response = await reportFn(params)
-      const list = normalizeList(response)
-      setItems(list)
-      showToast(`${reportName} loaded (${list.length} records).`)
+      if (requestId !== requestRef.current) return
+      setItems(reportRows(response).map(normalizeReportRow))
+      setReportError('')
+      setLastUpdated(new Date())
     } catch (error) {
-      showToast(error.message, 'error')
-      setItems([])
+      if (requestId !== requestRef.current) return
+      setReportError(error.message || 'Report could not be loaded.')
     } finally {
-      setLoading(false)
+      if (requestId === requestRef.current) { setLoading(false); inFlightRef.current = false }
     }
-  }
+  }, [from, to, days, take, searchId])
+
+  useEffect(() => {
+    const timer = setTimeout(() => runReport(activeReport.current.title, activeReport.current.fn), 150)
+    return () => { clearTimeout(timer); requestRef.current += 1; inFlightRef.current = false }
+  }, [runReport])
 
   const reportCards = [
     {
@@ -272,10 +232,29 @@ export default function Reports() {
     }
   ]
 
-  const keys = useMemo(() => {
-    const rawKeys = [...new Set(items.flatMap((item) => Object.keys(item || {})))]
-    return rawKeys.filter((k) => !IGNORED_KEYS.has(k)).slice(0, 8)
-  }, [items])
+  const keys = useMemo(() => ADMIN_REPORT_COLUMNS[selectedReportTitle] || [], [selectedReportTitle])
+  const filteredItems = useMemo(() => items.filter(item => !searchId.trim() || keys.some(key => String(item[key] ?? '').toLowerCase().includes(searchId.trim().toLowerCase()))), [items, searchId, keys])
+  async function exportReport(type) {
+    setExporting(true)
+    try {
+      const headers = keys.map(formatHeaderName)
+      const rows = filteredItems.map(item => keys.map(key => item[key] ?? null))
+      if (type === 'excel') {
+        const XLSX = await import('xlsx')
+        const workbook = XLSX.utils.book_new()
+        XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([headers, ...rows]), 'Report')
+        XLSX.writeFile(workbook, selectedReportTitle.replaceAll(' ', '-') + '.xlsx')
+      } else {
+        const url = URL.createObjectURL(new Blob([csvReport(headers, rows)], { type: 'text/csv;charset=utf-8' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = selectedReportTitle.replaceAll(' ', '-') + '.csv'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch (error) { showToast(error.message || 'Export failed.', 'error') }
+    finally { setExporting(false) }
+  }
 
   return (
     <AdminLayout headerAction={<button
@@ -324,6 +303,16 @@ export default function Reports() {
             ))}
           </div>
 
+          <div className="report-search-toolbar" style={{ flexWrap: 'wrap', gap: '12px' }}>
+            <label>Start date <input type="date" value={from} onChange={e => setFrom(e.target.value)} disabled={['Stock Summary', 'Alerts & Notifications', 'Expiry Report', 'Daily Sales'].includes(selectedReportTitle)} /></label>
+            <label>End date <input type="date" value={to} onChange={e => setTo(e.target.value)} disabled={['Stock Summary', 'Alerts & Notifications', 'Expiry Report'].includes(selectedReportTitle)} /></label>
+            {selectedReportTitle === 'Expiry Report' && <label>Expiry horizon (days) <select value={days} onChange={e => setDays(e.target.value)}>{[7, 30, 60, 90, 180].map(n => <option key={n}>{n}</option>)}</select></label>}
+            {selectedReportTitle === 'Top Selling Products' && <label>Top products <select value={take} onChange={e => setTake(e.target.value)}>{[10, 20, 50, 100].map(n => <option key={n}>{n}</option>)}</select></label>}
+          </div>
+          {selectedReportTitle === 'Daily Sales' && <p>Daily Sales shows 30 days ending on the selected end date (Asia/Kolkata).</p>}
+          {['Stock Summary', 'Alerts & Notifications'].includes(selectedReportTitle) && <p>Current snapshot; date filters do not apply.</p>}
+          <p role="status">{loading ? 'Loading server report...' : lastUpdated ? 'Updated ' + lastUpdated.toLocaleTimeString('en-IN') + '' : 'Waiting for server data'}</p>
+          {reportError && <p role="alert">{reportError} <button type="button" onClick={() => runReport(activeReport.current.title, activeReport.current.fn)}>Retry report</button></p>}
           {/* Search Toolbar */}
           <div className="report-search-toolbar">
             <div className="report-search-input-wrap">
@@ -331,7 +320,7 @@ export default function Reports() {
               <input
                 value={searchId}
                 onChange={(event) => setSearchId(event.target.value)}
-                placeholder="Enter Record ID / Bill ID to filter..."
+                placeholder="Search displayed report fields?"
               />
             </div>
             <button 
@@ -355,8 +344,9 @@ export default function Reports() {
             <div className="report-results-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
                 <h2>{selectedReportTitle || 'Operational Records'}</h2>
-                <p>Showing {items.length} records</p>
+                <p>Showing {filteredItems.length} of {items.length} returned records</p>
               </div>
+              <div><button type="button" disabled={loading || exporting || !!reportError || !filteredItems.length} onClick={() => exportReport('csv')}>Export CSV</button> <button type="button" disabled={loading || exporting || !!reportError || !filteredItems.length} onClick={() => exportReport('excel')}>Export Excel</button></div>
             </div>
 
             {loading ? (
@@ -378,15 +368,15 @@ export default function Reports() {
                     </tr>
                   </thead>
                   <tbody>
-                    {items.length ? items.map((item, index) => (
+                    {filteredItems.length ? filteredItems.map((item, index) => (
                       <tr key={item?._id || item?.id || index}>
                         <td>{index + 1}</td>
                         {keys.map((key) => {
                           const val = item?.[key]
                           const sKey = String(key).toLowerCase()
                           if (sKey === 'status') {
-                            const sVal = String(val ?? 'Active')
-                            const isGood = sVal.toLowerCase().includes('active') || sVal.toLowerCase().includes('in stock') || sVal.toLowerCase().includes('success') || sVal.toLowerCase().includes('ready')
+                            const sVal = String(val ?? 'Unknown')
+                            const isGood = ['active', 'available', 'in stock', 'success', 'completed', 'paid', 'ready'].includes(sVal.toLowerCase())
                             return (
                               <td key={key}>
                                 <span className={`branch-status ${isGood ? 'active' : 'expired'}`}>{sVal}</span>
@@ -417,7 +407,7 @@ export default function Reports() {
                     )) : (
                       <tr>
                         <td colSpan={keys.length + 1} style={{ textAlign: 'center', padding: '36px 16px', color: '#64748b' }}>
-                          No records found for this report.
+                          {reportError ? 'Report unavailable. Use Retry report above.' : 'No records match this report and search.'}
                         </td>
                       </tr>
                     )}
