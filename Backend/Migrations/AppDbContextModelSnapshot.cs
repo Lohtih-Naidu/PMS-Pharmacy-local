@@ -3079,6 +3079,12 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
+                    b.Property<int?>("PharmacistLimit").HasColumnType("int");
+                    b.Property<string>("Tagline").HasColumnType("longtext");
+                    b.Property<string>("Badge").HasColumnType("longtext");
+                    b.Property<string>("FeaturesJson").HasColumnType("longtext");
+                    b.Property<bool>("Popular").HasColumnType("tinyint(1)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
