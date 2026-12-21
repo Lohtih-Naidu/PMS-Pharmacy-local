@@ -289,8 +289,10 @@ test('browser: Super Admin System Settings logo upload, validation, persistence,
     assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true)
     await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
-    // 10. Verify all System Settings tabs still work including Logo Settings
-    for (const tabLabel of ['Email Settings', 'SMS Settings', 'Payment Settings', 'Language', 'Logo Settings', 'General Settings']) {
+    // 10. Verify only the 5 expected System Settings tabs exist (no duplicate Logo Settings tab)
+    const tabLabels = await evaluate("[...document.querySelectorAll('.settings-tabs button')].map(b => b.textContent.trim())")
+    assert.deepEqual(tabLabels, ['General Settings', 'Email Settings', 'SMS Settings', 'Payment Settings', 'Language'])
+    for (const tabLabel of ['Email Settings', 'SMS Settings', 'Payment Settings', 'Language', 'General Settings']) {
       await clickButton(tabLabel)
     }
     await waitFor("document.querySelector('#settings-app-logo-title')")

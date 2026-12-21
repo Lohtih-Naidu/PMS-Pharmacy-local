@@ -31,28 +31,6 @@ public sealed class PatientReturnedMedicineDto
     [Required, MaxLength(40)] public string Condition { get; set; } = string.Empty;
 }
 
-public sealed class ReturnSecondCheckFlagsDto
-{
-    public bool Medicine { get; set; }
-    public bool Batch { get; set; }
-    public bool Quantity { get; set; }
-    public bool Condition { get; set; }
-}
-
-public sealed class ReturnSecondCheckDto
-{
-    public bool Confirmed { get; set; }
-    public ReturnSecondCheckFlagsDto? Checks { get; set; }
-    public List<int>? ReviewedReturnIds { get; set; }
-    public string? RequestVersion { get; set; }
-}
-
-public sealed class ApproveReturnRequestDto
-{
-    public bool Restock { get; set; } = true;
-    public ReturnSecondCheckDto? SecondCheck { get; set; }
-}
-
 /// <summary>
 /// Phase 13R: additive multi-medicine patient returns for the pharmacist Returns screens.
 /// Leaves existing POST/GET/approve/cancel /api/pharmacy/returns APIs unchanged.
@@ -155,63 +133,45 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
     [HttpGet("options")]
     public async Task<IActionResult> Options()
     {
-        Response.Headers.CacheControl = "no-store, private";
-        Response.Headers.Pragma = "no-cache";
         var error = await Permit("View");
         if (error != null) return error;
-        var caps = await ComputeCapabilitiesAsync();
         return Ok(new { success = true, data = new
         {
+
+
             reasons = new[]
-            {
-                "Unused medicines",
-                "Incorrect supply",
-                "Damaged packaging",
-                "Expired medicine",
-                "Other"
-            },
+
+{
+
+    "Unused medicines",
+
+    "Incorrect supply",
+
+    "Damaged packaging",
+
+    "Expired medicine",
+
+    "Other"
+
+},
+
             conditions = new[]
-            {
-                "EligibleForRestocking",
-                "Damaged",
-                "Expired"
-            },
+
+{
+
+    "EligibleForRestocking",
+
+    "Damaged",
+
+    "Expired"
+
+},
+
+
             requiresOriginalBill = true,
-            restockRequiresApproval = true,
-            capabilities = new { canApprove = caps.CanApprove, canCancel = caps.CanCancel }
+            restockRequiresApproval = true
         }});
     }
-
-    private async Task<(bool CanApprove, bool CanCancel)> ComputeCapabilitiesAsync()
-    {
-        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(x =>
-            x.Id == UserId && x.IsActive && x.AccountStatus == "Active" && x.PharmacyId == PharmacyId);
-        if (user is null) return (false, false);
-
-        var perms = await _db.UserPermissions.AsNoTracking()
-            .Where(x => x.UserId == UserId && x.Module == "Returns")
-            .ToListAsync();
-
-        var canView = perms.Any(x => x.CanView);
-        var canEdit = perms.Any(x => x.CanEdit);
-        var canDelete = perms.Any(x => x.CanDelete);
-
-        bool hasActiveBranch = true;
-        if (IsPharmacist)
-        {
-            hasActiveBranch = user.BranchId.HasValue && await _db.Branches.AsNoTracking()
-                .AnyAsync(b => b.Id == user.BranchId.Value && b.PharmacyId == PharmacyId && b.IsActive);
-        }
-
-        // Only Pharmacists may perform second-inspection approval; Admins cannot approve.
-        var canApprove = IsPharmacist && string.Equals(user.Role, "Pharmacist", StringComparison.OrdinalIgnoreCase) &&
-                         hasActiveBranch && canView && canEdit;
-        var canCancel = IsPharmacyAdmin && canDelete;
-        return (canApprove, canCancel);
-    }
-
-    private static string EncodeRequestVersion(long version) =>
-        Convert.ToBase64String(BitConverter.GetBytes(version));
 
     [HttpGet("bills/{billId:int}/items")]
     public async Task<IActionResult> BillItems(int billId, [FromQuery] int? branchId = null, [FromQuery] string? q = null)
@@ -449,19 +409,11 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
         // No fallback to leaking internal IDs when a mapping is missing.
         if (rows.Any(x => !publicMap.ContainsKey(x.BranchId)))
             return StatusCode(500, new { success = false, message = "Branch public-ID mapping is missing." });
-        var caps = await ComputeCapabilitiesAsync();
         var items = rows.Select(x => new { x.returnId, x.requestId, x.billId,
             patient = x.patient ?? string.Empty, x.medicine, x.Quantity, x.Status,
-            x.Reason, x.Disposition, branchId = publicMap[x.BranchId], x.CreatedAt,
-            capabilities = new {
-                canApprove = caps.CanApprove && x.Status == "Pending",
-                canCancel = caps.CanCancel && x.Status == "Pending"
-            } }).ToArray();
-        Response.Headers.CacheControl = "no-store, private";
-        Response.Headers.Pragma = "no-cache";
+            x.Reason, x.Disposition, branchId = publicMap[x.BranchId], x.CreatedAt }).ToArray();
         return Ok(new { success = true, data = new { items, total, page, pageSize,
-            hasMore = ((long)page * pageSize) < total,
-            capabilities = new { canApprove = caps.CanApprove, canCancel = caps.CanCancel } } });
+            hasMore = ((long)page * pageSize) < total } });
     }
 
     [HttpGet("history/{requestId:int}")]
@@ -474,8 +426,7 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
         var request = await _db.PharmacyPatientReturnRequests.AsNoTracking()
             .Where(x => x.Id == requestId && x.PharmacyId == PharmacyId)
             .Select(x => new { x.Id, x.BranchId, x.PharmacyBillId, x.PatientName, x.Reason,
-                x.Notes, x.VerifiedForRestocking, x.CreatedAt, x.CreatedByUserId,
-                x.Version, x.SecondCheckConfirmed, x.SecondCheckByUserId, x.SecondCheckAt }).FirstOrDefaultAsync();
+                x.Notes, x.VerifiedForRestocking, x.CreatedAt, x.CreatedByUserId }).FirstOrDefaultAsync();
         if (request == null) return NotFound(new { success = false, message = "Return request not found." });
         var scope = await ResolveBranch(null, false);
         if (scope.error != null) return scope.error;
@@ -485,126 +436,33 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
             .Where(x => x.PharmacyId == PharmacyId && x.ExistingBranchId == request.BranchId)
             .Select(x => (int?)x.BranchId).FirstOrDefaultAsync();
         if (!pub.HasValue) return StatusCode(500, new { success = false, message = "Branch public-ID mapping is missing." });
-        var linesRaw = await _db.PharmacyPatientReturnRequestLines.AsNoTracking()
+        var lines = await _db.PharmacyPatientReturnRequestLines.AsNoTracking()
             .Where(x => x.RequestId == requestId)
             .Select(x => new { returnId = x.PharmacyReturnId, medicineId = x.PharmacyReturn.MedicineId,
                 batchId = x.PharmacyReturn.MedicineBatchId,
                 medicine = _db.Medicines.Where(m => m.Id == x.PharmacyReturn.MedicineId).Select(m => m.Name).FirstOrDefault(),
-                medicineIsRecalled = _db.Medicines.Where(m => m.Id == x.PharmacyReturn.MedicineId).Select(m => m.IsRecalled).FirstOrDefault(),
-                batchExpiryDate = x.PharmacyReturn.MedicineBatchId.HasValue
-                    ? _db.MedicineBatches.Where(b => b.Id == x.PharmacyReturn.MedicineBatchId.Value).Select(b => (DateTime?)b.ExpiryDate).FirstOrDefault()
-                    : null,
-                batchIsQuarantined = x.PharmacyReturn.MedicineBatchId.HasValue
-                    && _db.MedicineBatches.Where(b => b.Id == x.PharmacyReturn.MedicineBatchId.Value).Select(b => b.IsQuarantined).FirstOrDefault(),
-                batchIsRecalled = x.PharmacyReturn.MedicineBatchId.HasValue
-                    && _db.MedicineBatches.Where(b => b.Id == x.PharmacyReturn.MedicineBatchId.Value).Select(b => b.IsRecalled).FirstOrDefault(),
                 x.OriginalBatchNumber, x.Condition,
                 quantity = x.PharmacyReturn.Quantity, status = x.PharmacyReturn.Status,
                 disposition = x.PharmacyReturn.Disposition,
                 restockLedgerIds = _db.StockTransactions
                     .Where(t => t.ReferenceType == "PharmacyReturn" && t.ReferenceId == x.PharmacyReturnId && t.TransactionType == "PatientReturnRestock")
                     .Select(t => t.Id).ToList() }).ToListAsync();
-
-        var todayUtc = DateTime.UtcNow.Date;
-        var lines = linesRaw.Select(x =>
-        {
-            string? eligibilityReason = null;
-            if (x.Condition == "EligibleForRestocking")
-            {
-                if (!x.batchId.HasValue || !x.batchExpiryDate.HasValue) eligibilityReason = "Original batch record is missing.";
-                else if (x.batchExpiryDate.Value.Date < todayUtc) eligibilityReason = "Original batch is expired.";
-                else if (x.batchIsQuarantined) eligibilityReason = "Original batch is quarantined.";
-                else if (x.batchIsRecalled || x.medicineIsRecalled) eligibilityReason = "Batch or medicine is recalled.";
-            }
-            return new
-            {
-                x.returnId, x.medicineId, x.batchId, x.medicine, x.OriginalBatchNumber, x.Condition,
-                x.quantity, x.status, x.disposition, x.restockLedgerIds,
-                batchExpiryDate = x.batchExpiryDate.HasValue ? DateOnly.FromDateTime(x.batchExpiryDate.Value.Date).ToString("yyyy-MM-dd") : null,
-                x.batchIsQuarantined, x.batchIsRecalled, x.medicineIsRecalled, eligibilityReason
-            };
-        }).ToList();
-
-        var reqStatus = lines.All(x => x.status == "Approved") ? "Approved" :
-            lines.All(x => x.status == "Cancelled") ? "Cancelled" :
-            lines.Any(x => x.status == "Approved" || x.status == "Cancelled") ? "PartiallyProcessed" : "Pending";
-        var caps = await ComputeCapabilitiesAsync();
-        var elig = await _eligibility.EvaluateAsync(PharmacyId, request.BranchId, request.PharmacyBillId);
-
         return Ok(new { success = true, data = new { requestId = request.Id,
             billId = request.PharmacyBillId, branchId = pub.Value, patient = request.PatientName,
             request.Reason, request.Notes, request.VerifiedForRestocking, request.CreatedAt,
-            requestVersion = EncodeRequestVersion(request.Version),
-            status = reqStatus,
-            billEligible = elig.ReturnEligible,
-            capabilities = new
-            {
-                canApprove = caps.CanApprove && reqStatus == "Pending" && elig.ReturnEligible,
-                canCancel = caps.CanCancel && reqStatus == "Pending"
-            },
-            secondCheck = request.SecondCheckConfirmed ? new
-            {
-                confirmed = true,
-                inspectedByUserId = request.SecondCheckByUserId,
-                inspectedAt = request.SecondCheckAt
-            } : null,
+            status = lines.All(x => x.status == "Approved") ? "Approved" :
+                lines.All(x => x.status == "Cancelled") ? "Cancelled" :
+                lines.Any(x => x.status == "Approved" || x.status == "Cancelled") ? "PartiallyProcessed" : "Pending",
             items = lines } });
     }
 
     [HttpPost("history/{requestId:int}/approve")]
-    public async Task<IActionResult> ApproveRequest(
-        int requestId,
-        [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] ApproveReturnRequestDto? dto = null)
+    [Authorize(Roles = "PharmacyAdmin")]
+    public async Task<IActionResult> ApproveRequest(int requestId)
     {
         var correlationId = HttpContext.TraceIdentifier;
-        if (!IsPharmacist)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                success = false,
-                code = "PHARMACIST_APPROVAL_REQUIRED",
-                message = "Only an authorized Pharmacist can perform second-inspection approval for returns.",
-                requestId,
-                correlationId
-            });
-        }
-
-        var viewError = await Permit("View");
-        if (viewError != null)
-            return StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                success = false,
-                code = "RETURN_APPROVAL_NOT_ALLOWED",
-                message = "Returns View permission is required to approve a return.",
-                requestId,
-                correlationId
-            });
-
         var error = await Permit("Edit");
-        if (error != null)
-            return StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                success = false,
-                code = "RETURN_APPROVAL_NOT_ALLOWED",
-                message = "Returns Edit permission is required to approve a return.",
-                requestId,
-                correlationId
-            });
-
-        var sc = dto?.SecondCheck;
-        if (sc == null || !sc.Confirmed || sc.Checks == null ||
-            !sc.Checks.Medicine || !sc.Checks.Batch || !sc.Checks.Quantity || !sc.Checks.Condition ||
-            sc.ReviewedReturnIds == null || sc.ReviewedReturnIds.Count == 0)
-        {
-            return UnprocessableEntity(new
-            {
-                success = false,
-                code = "RETURN_SECOND_CHECK_REQUIRED",
-                message = "Complete all four second-inspection checks and confirm all return lines before approving.",
-                requestId,
-                correlationId
-            });
-        }
+        if (error != null) return error;
 
         var idempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
         if (!string.IsNullOrEmpty(idempotencyKey) && idempotencyKey.Length > 100)
@@ -661,38 +519,6 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
 
                 if (request.Lines.Any(x => x.PharmacyReturn.Status != "Pending"))
                     return Conflict(new { success = false, code = "RETURN_INVALID_STATE", message = "Only pending return requests can be approved.", requestId, retryable = false, committed = false, correlationId });
-
-                var expectedVersion = EncodeRequestVersion(request.Version);
-                if (!string.IsNullOrWhiteSpace(sc.RequestVersion) &&
-                    !string.Equals(sc.RequestVersion.Trim(), expectedVersion, StringComparison.Ordinal))
-                {
-                    return Conflict(new
-                    {
-                        success = false,
-                        code = "RETURN_CHANGED_SINCE_INSPECTION",
-                        message = "Return request changed since inspection. Reopen and re-verify before approving.",
-                        requestId,
-                        retryable = false,
-                        committed = false,
-                        correlationId
-                    });
-                }
-
-                var actualIds = request.Lines.Select(l => l.PharmacyReturnId).OrderBy(id => id).ToArray();
-                var reviewedIds = sc.ReviewedReturnIds!.Distinct().OrderBy(id => id).ToArray();
-                if (reviewedIds.Length != sc.ReviewedReturnIds!.Count || !actualIds.SequenceEqual(reviewedIds))
-                {
-                    return UnprocessableEntity(new
-                    {
-                        success = false,
-                        code = "RETURN_SECOND_CHECK_REQUIRED",
-                        message = "Reviewed return line IDs must match all lines on this request without duplicates or omissions.",
-                        requestId,
-                        retryable = false,
-                        committed = false,
-                        correlationId
-                    });
-                }
 
                 var elig = await _eligibility.EvaluateAsync(PharmacyId, request.BranchId, request.PharmacyBillId);
                 if (!elig.Found || !elig.ReturnEligible)
@@ -782,14 +608,6 @@ public sealed class PharmacyPatientReturnWorkflowController : PharmacyApiControl
                     }
                     item.Status = "Approved";
                 }
-
-                var checkedAt = DateTime.UtcNow;
-                request.SecondCheckConfirmed = true;
-                request.SecondCheckByUserId = UserId;
-                request.SecondCheckAt = checkedAt;
-                request.SecondCheckVersion = expectedVersion;
-                request.SecondCheckLineIdsJson = JsonSerializer.Serialize(actualIds);
-                request.Version++;
 
                 if (!string.IsNullOrEmpty(idempotencyKey))
                 {

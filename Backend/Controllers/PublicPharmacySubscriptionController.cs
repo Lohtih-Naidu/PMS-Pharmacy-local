@@ -35,8 +35,6 @@ public sealed class PublicPharmacySubscriptionController(
         return Ok(plans.Select(plan => new
         {
             plan.Id, plan.Code, plan.Name, plan.BranchLimit, Currency = "INR",
-            plan.PharmacistLimit, plan.Tagline, plan.Badge, plan.Popular,
-            Features = plan.FeaturesJson == null ? null : JsonSerializer.Deserialize<string[]>(plan.FeaturesJson),
             MonthlyAmountPaise = PharmacyPublicPlanPricing.MonthlyAmountPaise(plan),
             AnnualAmountPaise = PharmacyPublicPlanPricing.AnnualQuote(plan)
         }));

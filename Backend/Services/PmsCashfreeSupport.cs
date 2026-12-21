@@ -302,8 +302,7 @@ public sealed class PmsCashfreeSupport
     }
 
     public static async Task<CashfreeLink> GetOrCreateLinkAsync(HttpClient client, string reference,
-        decimal amount, string purpose, object customer, string webhookUrl, CancellationToken ct, string? paymentMethods = null,
-        DateTimeOffset? expiresAt = null)
+        decimal amount, string purpose, object customer, string webhookUrl, CancellationToken ct, string? paymentMethods = null)
     {
         var existing = await FindLinkAsync(client, reference, ct);
         if (existing != null)
@@ -317,12 +316,11 @@ public sealed class PmsCashfreeSupport
                 link_currency = "INR",
                 link_purpose = purpose,
                 link_partial_payments = false,
-                link_expiry_time = expiresAt,
                 customer_details = customer,
                 link_meta = new { notify_url = webhookUrl, payment_methods = paymentMethods ?? "" },
                 link_notify = new { send_email = false, send_sms = false },
                 link_auto_reminders = false
-            }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }, ct);
+            }, ct);
             if (!response.IsSuccessStatusCode)
             {
                 existing = await FindLinkAsync(client, reference, ct);

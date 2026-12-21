@@ -52,11 +52,12 @@ function SuperAdminSidebar({ activeLabel = '' }) {
   return (
     <aside className="super-admin-sidebar" aria-label="Super admin navigation">
       <div className="super-admin-brand">
-        <PmsBrandLogo className="super-admin-brand-mark" alt={`${appName || 'PMS'} logo`} />
-        <div className="super-admin-brand-copy">
-          <strong>{appName || 'PMS'}</strong>
-          <small>Super Admin Console</small>
-        </div>
+        <PmsBrandLogo
+          className="super-admin-brand-mark"
+          alt={`${appName || 'PMS'} logo`}
+          expandedMaxWidth={190}
+          expandedMaxHeight={48}
+        />
       </div>
 
       <nav className="super-admin-nav">

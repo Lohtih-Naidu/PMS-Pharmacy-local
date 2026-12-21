@@ -1,5 +1,3 @@
-using System.ComponentModel.DataAnnotations;
-
 namespace AuthDemo.Models;
 
 /// <summary>
@@ -18,12 +16,6 @@ public sealed class PharmacyPatientReturnRequest
     public bool VerifiedForRestocking { get; set; }
     public int CreatedByUserId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-    [ConcurrencyCheck] public long Version { get; set; } = 1;
-    public bool SecondCheckConfirmed { get; set; }
-    public int? SecondCheckByUserId { get; set; }
-    public DateTime? SecondCheckAt { get; set; }
-    [MaxLength(100)] public string? SecondCheckVersion { get; set; }
-    [MaxLength(1000)] public string? SecondCheckLineIdsJson { get; set; }
     public ICollection<PharmacyPatientReturnRequestLine> Lines { get; set; } = new List<PharmacyPatientReturnRequestLine>();
 }
 

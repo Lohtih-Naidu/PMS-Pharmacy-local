@@ -306,8 +306,6 @@ public class PharmacyController : PharmacyApiControllerBase
                 Status = AuthDemo.Models.Prescription.StatusPending,
                 PrescriptionDate = DateTime.UtcNow,
                 CreatedAt = DateTime.UtcNow,
-                ReceivedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
                 Medicines = dto.Medicines.Select(x => new AuthDemo.Models.PrescriptionItem
                 {
                     MedicineId = x.MedicineId,

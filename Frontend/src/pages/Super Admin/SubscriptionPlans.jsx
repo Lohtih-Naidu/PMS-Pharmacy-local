@@ -623,7 +623,7 @@ export default function SubscriptionPlans() {
               {plansError && plans.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '12px 18px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', marginBottom: '20px', color: '#b91c1c', fontSize: '13px' }}>
                   <span>⚠ {plansError}</span>
-                  <button type="button" className="sub-btn sub-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={loadPlans} disabled={loadingPlans}>
+                  <button type="button" className="sub-btn sub-btn-secondary pms-btn-sm" onClick={loadPlans} disabled={loadingPlans}>
                     ↻ Retry Refresh
                   </button>
                 </div>
