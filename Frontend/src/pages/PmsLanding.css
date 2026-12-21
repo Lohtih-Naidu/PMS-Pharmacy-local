@@ -261,3 +261,23 @@ body:has(.pms-landing) #root { height:auto; min-height:100vh; overflow:visible; 
   }
 }
 
+/* Keep navigation above every section throughout the landing-page scroll. */
+.pms-landing > .pms-nav {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  width: 100%;
+  margin: 0;
+  backdrop-filter: blur(12px);
+}
+
+.pms-landing [id] {
+  scroll-margin-top: 100px;
+}
+
+@media (max-width: 720px) {
+  .pms-landing [id] {
+    scroll-margin-top: 150px;
+  }
+}
+
