@@ -21,17 +21,20 @@ public class PharmacistAdminController : PharmacyApiControllerBase
     private readonly IEmailService _emailService;
     private readonly IConfiguration _configuration;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly SubscriptionEntitlementService _entitlementService;
 
     public PharmacistAdminController(
         AppDbContext db,
         IEmailService emailService,
         IConfiguration configuration,
-        PharmacyPermissionChecker permissionChecker)
+        PharmacyPermissionChecker permissionChecker,
+        SubscriptionEntitlementService entitlementService)
     {
         _db = db;
         _emailService = emailService;
         _configuration = configuration;
         _permissionChecker = permissionChecker;
+        _entitlementService = entitlementService;
     }
 
     // API IDs are pharmacy-scoped. Users.Id remains the global auth/FK key.
@@ -119,6 +122,10 @@ public class PharmacistAdminController : PharmacyApiControllerBase
                     "The Pharmacy Admin must have an active pharmacy assignment before creating pharmacists."
             });
         }
+
+        var entitlementError = await _entitlementService.CheckPharmacistLimitAsync(adminPharmacyId.Value);
+        if (entitlementError != null)
+            return entitlementError;
 
         var pharmacyIsValid =
             await _db.Pharmacies
@@ -303,9 +310,12 @@ public class PharmacistAdminController : PharmacyApiControllerBase
             // intentionally ignored. Admin can change them later
             // through PUT /api/pharmacy-admin/pharmacists/{id}/permissions.
 
+            var allowedModules = await _entitlementService.FilterAllowedModulesAsync(
+                adminPharmacyId.Value,
+                PermissionModules.Pharmacist);
+
             var defaultPermissions =
-                PermissionModules
-                    .Pharmacist
+                allowedModules
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Select(module =>
                         new UserPermission
@@ -1308,7 +1318,22 @@ public class PharmacistAdminController : PharmacyApiControllerBase
             .Where(x => !string.IsNullOrWhiteSpace(x.Module))
             .ToDictionary(x => x.Module.Trim(), StringComparer.OrdinalIgnoreCase);
 
-        foreach (var module in PermissionModules.Pharmacist.Distinct(StringComparer.OrdinalIgnoreCase))
+        var enabledRequestedModules = requestedByModule
+            .Where(kv => kv.Value.CanView || kv.Value.CanCreate || kv.Value.CanEdit || kv.Value.CanDelete)
+            .Select(kv => kv.Key);
+
+        var entitlementError = await _entitlementService.CheckRoleAndPermissionsAsync(
+            PharmacyId,
+            "Pharmacist",
+            enabledRequestedModules);
+        if (entitlementError != null)
+            return entitlementError;
+
+        var planAllowedPharmacistModules = await _entitlementService.FilterAllowedModulesAsync(
+            PharmacyId,
+            PermissionModules.Pharmacist);
+
+        foreach (var module in planAllowedPharmacistModules.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!byModule.TryGetValue(module, out var permission))
             {

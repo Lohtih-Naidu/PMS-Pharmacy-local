@@ -487,14 +487,14 @@ public DbSet<Branch> Branches { get; set; }
         modelBuilder.Entity<Inventory>()
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
-            .IsRowVersion();
+            .IsRowVersion()
             .ValueGeneratedOnAddOrUpdate()
             .IsConcurrencyToken();
 
         modelBuilder.Entity<MedicineBatch>()
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
-            .IsRowVersion();
+            .IsRowVersion()
             .ValueGeneratedOnAddOrUpdate()
             .IsConcurrencyToken();
 
@@ -1132,6 +1132,22 @@ public DbSet<Branch> Branches { get; set; }
         modelBuilder.Entity<PharmacyBill>()
             .HasIndex(x => new { x.PharmacyId, x.BranchId, x.PaymentStatus, x.BillDate })
             .HasDatabaseName("IX_PharmacyBills_PharmacyId_BranchId_PaymentStatus_BillDate");
+
+        modelBuilder.Entity<PharmacyBill>()
+            .HasIndex(x => new { x.PharmacyId, x.BillDate, x.PaymentStatus })
+            .HasDatabaseName("IX_PharmacyBills_PharmacyId_BillDate_PaymentStatus");
+
+        modelBuilder.Entity<PurchaseOrder>()
+            .HasIndex(x => new { x.PharmacyId, x.OrderDate, x.Status })
+            .HasDatabaseName("IX_PurchaseOrders_PharmacyId_OrderDate_Status");
+
+        modelBuilder.Entity<Prescription>()
+            .HasIndex(x => new { x.PharmacyId, x.PrescriptionDate })
+            .HasDatabaseName("IX_Prescriptions_PharmacyId_PrescriptionDate");
+
+        modelBuilder.Entity<User>()
+            .HasIndex(x => new { x.Role, x.IsActive, x.PharmacyId })
+            .HasDatabaseName("IX_Users_Role_IsActive_PharmacyId");
 
         // =================================================
         // PHARMACY BILL ITEM

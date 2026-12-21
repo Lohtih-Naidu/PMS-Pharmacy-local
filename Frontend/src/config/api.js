@@ -4739,6 +4739,33 @@ export const deleteSuperAdminLogo = (options = {}) =>
     method: 'DELETE',
     ...options,
   })
+export const getPublicBranding = (options = {}) =>
+  request('public/branding', {
+    skipAuth: true,
+    cache: 'no-store',
+    ...options,
+  })
+export const getPharmacyBranding = (options = {}) =>
+  request('pharmacy/branding', {
+    cache: 'no-store',
+    ...options,
+  })
+export const uploadPharmacyLogo = (blob, fileName = 'pharmacy-logo.png', options = {}) => {
+  const formData = new FormData()
+  formData.append('file', blob, fileName)
+  return request('pharmacy/settings/logo', {
+    authRole: 'pharmacyAdmin',
+    method: 'POST',
+    body: formData,
+    ...options,
+  })
+}
+export const deletePharmacyLogo = (options = {}) =>
+  request('pharmacy/settings/logo', {
+    authRole: 'pharmacyAdmin',
+    method: 'DELETE',
+    ...options,
+  })
 export const listSuperAdminRoles = async (params = {}) => {
   const response = await listPharmacyAdmins(params)
   const admins = Array.isArray(response) ? response : response?.data?.admins || response?.admins || response?.data || response?.items || []
