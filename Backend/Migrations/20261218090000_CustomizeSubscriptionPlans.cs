@@ -10,11 +10,19 @@ public sealed class CustomizeSubscriptionPlans : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.AddColumn<int>("PharmacistLimit", "PharmacySubscriptionPlans", type: "int", nullable: true);
-        migrationBuilder.AddColumn<string>("Tagline", "PharmacySubscriptionPlans", type: "longtext", nullable: true);
-        migrationBuilder.AddColumn<string>("Badge", "PharmacySubscriptionPlans", type: "longtext", nullable: true);
-        migrationBuilder.AddColumn<string>("FeaturesJson", "PharmacySubscriptionPlans", type: "longtext", nullable: true);
-        migrationBuilder.AddColumn<bool>("Popular", "PharmacySubscriptionPlans", type: "tinyint(1)", nullable: false, defaultValue: false);
+        AddColumnIfMissing(migrationBuilder, "PharmacistLimit", "int NULL");
+        AddColumnIfMissing(migrationBuilder, "Tagline", "longtext NULL");
+        AddColumnIfMissing(migrationBuilder, "Badge", "longtext NULL");
+        AddColumnIfMissing(migrationBuilder, "FeaturesJson", "longtext NULL");
+        AddColumnIfMissing(migrationBuilder, "Popular", "tinyint(1) NOT NULL DEFAULT 0");
+    }
+
+    private static void AddColumnIfMissing(MigrationBuilder migrationBuilder, string columnName, string sqlType)
+    {
+        migrationBuilder.Sql(
+            $"SET @s = IF((SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PharmacySubscriptionPlans' AND COLUMN_NAME = '{columnName}') = 0, " +
+            $"'ALTER TABLE `PharmacySubscriptionPlans` ADD `{columnName}` {sqlType}', 'SELECT 1'); " +
+            "PREPARE stmt FROM @s; EXECUTE stmt; DEALLOCATE PREPARE stmt;");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

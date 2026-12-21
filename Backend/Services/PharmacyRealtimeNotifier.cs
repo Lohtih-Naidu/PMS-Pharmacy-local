@@ -9,6 +9,7 @@ public interface IPharmacyRealtimeNotifier
     Task PublishReportsChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default);
     Task PublishSuperAdminReportsChangedAsync(string[] domains, int? pharmacyId = null, CancellationToken ct = default);
     Task PublishPermissionsUpdatedAsync(int userId, int? pharmacyId, int? roleId, string? roleName, CancellationToken ct = default);
+    Task PublishBrandingUpdatedAsync(int? pharmacyId, string scope, string? name = null, CancellationToken ct = default);
     Task PublishPharmacistDashboardChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default);
     Task PublishPrescriptionQueueChangedAsync(int pharmacyId, int branchId, string kind, int recordId, string changeType, CancellationToken ct = default);
 }
@@ -74,6 +75,26 @@ public sealed class PharmacyRealtimeNotifier : IPharmacyRealtimeNotifier
             .SendAsync("PermissionsUpdated", payload, ct);
         await _hub.Clients.Group(PharmacyHub.SuperAdminGroup)
             .SendAsync("PermissionsUpdated", payload, ct);
+    }
+
+    public Task PublishBrandingUpdatedAsync(int? pharmacyId, string scope, string? name = null, CancellationToken ct = default)
+    {
+        var payload = new
+        {
+            eventId = Guid.NewGuid().ToString("N"),
+            pharmacyId,
+            scope,
+            name,
+            occurredAt = DateTime.UtcNow
+        };
+
+        if (pharmacyId.HasValue && pharmacyId.Value > 0)
+        {
+            return _hub.Clients.Group(PharmacyHub.PharmacyGroup(pharmacyId.Value))
+                .SendAsync("BrandingUpdated", payload, ct);
+        }
+
+        return _hub.Clients.All.SendAsync("BrandingUpdated", payload, ct);
     }
 
     public Task PublishPharmacistDashboardChangedAsync(int pharmacyId, int branchId, string[] domains, CancellationToken ct = default)

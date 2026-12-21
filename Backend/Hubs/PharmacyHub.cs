@@ -14,6 +14,7 @@ public class PharmacyHub : Hub
 
     public const string SuperAdminGroup = "super-admin";
 
+    public static string PharmacyGroup(int pharmacyId) => $"pharmacy:{pharmacyId}";
     public static string BranchGroup(int pharmacyId, int branchId) => $"pharmacy:{pharmacyId}:branch:{branchId}";
     public static string UserGroup(int userId) => $"user:{userId}";
 
@@ -53,6 +54,7 @@ public class PharmacyHub : Hub
         }
 
         await Groups.AddToGroupAsync(Context.ConnectionId, UserGroup(userId));
+        await Groups.AddToGroupAsync(Context.ConnectionId, PharmacyGroup(pharmacyId));
 
         if (int.TryParse(principal.FindFirstValue("BranchId"), out var branchId) && branchId > 0)
         {

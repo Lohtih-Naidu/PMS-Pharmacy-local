@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BrandingContext } from './useBranding'
+import { authTokenFor, getPharmacyBranding, getPublicBranding } from '../config/api'
 import {
   LOGO_META_STORAGE_KEY,
   LOGO_UPDATED_EVENT,
@@ -11,6 +12,7 @@ import {
   readStoredLogoMeta,
   readStoredPharmacyLogoMeta,
   revalidateAppLogo,
+  revalidatePharmacyLogo,
 } from '../services/appLogoStorage'
 
 function readStoredAppName() {
@@ -49,6 +51,7 @@ export function BrandingProvider({ children }) {
   const [pharmacyLogoState, setPharmacyLogoState] = useState({ ...emptyLogoState, loading: false })
   const [pharmacyMetricsState, setPharmacyMetricsState] = useState({ url: '', data: null })
   const [appName, setAppName] = useState(readStoredAppName)
+  const [pharmacyName, setPharmacyName] = useState('')
 
   const objectUrlRef = useRef('')
   const pendingRevokeRef = useRef(null)
@@ -147,21 +150,54 @@ export function BrandingProvider({ children }) {
     }
   }, [applyRecord])
 
-  const syncPharmacyLogoFromStorage = useCallback(async () => {
+  const syncSystemBrandingFromServer = useCallback(async () => {
+    try {
+      const data = await getPublicBranding()
+      const remoteName = String(data?.appName || data?.AppName || '').trim()
+      if (remoteName) {
+        setAppName(remoteName)
+        try {
+          localStorage.setItem('pms_app_name', remoteName)
+          sessionStorage.setItem('pms_app_name', remoteName)
+        } catch { /* ignore storage errors */ }
+      }
+    } catch { /* ignore offline public branding errors */ }
+  }, [])
+
+  const syncPharmacyLogoFromStorage = useCallback(async ({ revalidate = false } = {}) => {
     try {
       const record = await loadPharmacyLogo()
       applyPharmacyRecord(record)
+      if (revalidate && authTokenFor('pharmacy/branding/logo')) {
+        await revalidatePharmacyLogo()
+      }
     } catch {
       setPharmacyLogoState((prev) => ({ ...prev, loading: false }))
     }
   }, [applyPharmacyRecord])
+
+  const syncPharmacyBrandingFromServer = useCallback(async () => {
+    if (!authTokenFor('pharmacy/branding')) {
+      setPharmacyName('')
+      return
+    }
+    try {
+      const data = await getPharmacyBranding()
+      const remotePharmacyName = String(data?.pharmacyName || data?.PharmacyName || '').trim()
+      if (remotePharmacyName) {
+        setPharmacyName(remotePharmacyName)
+      }
+    } catch { /* ignore when not logged in as pharmacy user */ }
+  }, [])
 
   useEffect(() => {
     let active = true
     ;(async () => {
       await Promise.all([
         syncLogoFromStorage({ revalidate: true }),
-        syncPharmacyLogoFromStorage(),
+        syncSystemBrandingFromServer(),
+        syncPharmacyLogoFromStorage({ revalidate: true }),
+        syncPharmacyBrandingFromServer(),
       ])
     })()
 
@@ -170,11 +206,15 @@ export function BrandingProvider({ children }) {
     }
 
     function handlePharmacyLogoChanged() {
-      if (active) syncPharmacyLogoFromStorage()
+      if (active) syncPharmacyLogoFromStorage({ revalidate: false })
     }
 
     function handleAuthStateChanged() {
-      if (active) syncPharmacyLogoFromStorage()
+      if (active) {
+        syncSystemBrandingFromServer()
+        syncPharmacyLogoFromStorage({ revalidate: true })
+        syncPharmacyBrandingFromServer()
+      }
     }
 
     function handleAppNameChanged(event) {
@@ -213,6 +253,11 @@ export function BrandingProvider({ children }) {
       if (Date.now() - lastRevalidateAtRef.current < 5000) return
       lastRevalidateAtRef.current = Date.now()
       revalidateAppLogo().catch(() => {})
+      syncSystemBrandingFromServer().catch(() => {})
+      if (authTokenFor('pharmacy/branding')) {
+        revalidatePharmacyLogo().catch(() => {})
+        syncPharmacyBrandingFromServer().catch(() => {})
+      }
     }
 
     window.addEventListener(LOGO_UPDATED_EVENT, handleLogoChanged)
@@ -247,7 +292,7 @@ export function BrandingProvider({ children }) {
         pharmacyUrlRef.current = ''
       }
     }
-  }, [syncLogoFromStorage, syncPharmacyLogoFromStorage])
+  }, [syncLogoFromStorage, syncPharmacyBrandingFromServer, syncPharmacyLogoFromStorage, syncSystemBrandingFromServer])
 
   const markLogoFailed = useCallback((failedUrl) => {
     setLogoState((prev) => {
@@ -319,6 +364,7 @@ export function BrandingProvider({ children }) {
       hasCustomLogo,
       activeMetrics,
       appName,
+      pharmacyName,
       markLogoFailed,
       recordLogoImageLoad,
       refreshBranding,
@@ -342,6 +388,7 @@ export function BrandingProvider({ children }) {
     }
   }, [
     appName,
+    pharmacyName,
     logoState,
     markLogoFailed,
     markPharmacyLogoFailed,

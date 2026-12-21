@@ -487,14 +487,14 @@ public DbSet<Branch> Branches { get; set; }
         modelBuilder.Entity<Inventory>()
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
-            .IsRowVersion();
+            .IsRowVersion()
             .ValueGeneratedOnAddOrUpdate()
             .IsConcurrencyToken();
 
         modelBuilder.Entity<MedicineBatch>()
             .Property(x => x.RowVersion)
             .HasColumnType("timestamp(6)")
-            .IsRowVersion();
+            .IsRowVersion()
             .ValueGeneratedOnAddOrUpdate()
             .IsConcurrencyToken();
 

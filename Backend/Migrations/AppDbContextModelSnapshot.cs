@@ -3044,6 +3044,9 @@ namespace AuthDemo.Migrations
                     b.Property<int?>("AmountPaise")
                         .HasColumnType("int");
 
+                    b.Property<string>("Badge")
+                        .HasColumnType("longtext");
+
                     b.Property<int>("BillingIntervalMonths")
                         .HasColumnType("int");
 
@@ -3079,11 +3082,14 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
-                    b.Property<int?>("PharmacistLimit").HasColumnType("int");
-                    b.Property<string>("Tagline").HasColumnType("longtext");
-                    b.Property<string>("Badge").HasColumnType("longtext");
-                    b.Property<string>("FeaturesJson").HasColumnType("longtext");
-                    b.Property<bool>("Popular").HasColumnType("tinyint(1)");
+                    b.Property<int?>("PharmacistLimit")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("Popular")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("Tagline")
+                        .HasColumnType("longtext");
 
                     b.HasKey("Id");
 
@@ -3383,6 +3389,20 @@ namespace AuthDemo.Migrations
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("LogoContentType")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<byte[]>("LogoData")
+                        .HasColumnType("longblob");
+
+                    b.Property<string>("LogoFileName")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<DateTime?>("LogoUpdatedAt")
+                        .HasColumnType("datetime(6)");
 
                     b.Property<string>("Name")
                         .IsRequired()

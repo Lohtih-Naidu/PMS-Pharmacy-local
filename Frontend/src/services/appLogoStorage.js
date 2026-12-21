@@ -1,4 +1,11 @@
-import { apiUrl, authTokenFor, deleteSuperAdminLogo, uploadSuperAdminLogo } from '../config/api.js'
+import {
+  apiUrl,
+  authTokenFor,
+  deletePharmacyLogo,
+  deleteSuperAdminLogo,
+  uploadPharmacyLogo,
+  uploadSuperAdminLogo,
+} from '../config/api.js'
 
 const LOGO_DB_NAME = 'pms-branding-storage'
 const LOGO_STORE_NAME = 'assets'
@@ -514,16 +521,12 @@ export async function saveAppLogo(preparedLogo) {
   writeStoredLogoMeta(meta)
   broadcastLogoChange(meta)
 
-  try {
-    if (authTokenFor('pharmacy-super-admin/settings/logo', 'superAdmin')) {
-      await uploadSuperAdminLogo(preparedLogo.blob, preparedLogo.fileName || 'logo.png')
-      record.syncedWithBackend = true
-      try {
-        await runLogoTransaction('readwrite', (store) => store.put(record))
-      } catch { /* ignore secondary IndexedDB sync update */ }
-    }
-  } catch {
-    // Keep local persistence if backend is unreachable or offline.
+  if (authTokenFor('pharmacy-super-admin/settings/logo', 'superAdmin')) {
+    await uploadSuperAdminLogo(preparedLogo.blob, preparedLogo.fileName || 'logo.png')
+    record.syncedWithBackend = true
+    try {
+      await runLogoTransaction('readwrite', (store) => store.put(record))
+    } catch { /* ignore secondary IndexedDB sync update */ }
   }
 
   return record
@@ -709,12 +712,8 @@ export async function removeAppLogo() {
   writeStoredLogoMeta(null)
   broadcastLogoChange(null)
 
-  try {
-    if (authTokenFor('pharmacy-super-admin/settings/logo', 'superAdmin')) {
-      await deleteSuperAdminLogo()
-    }
-  } catch {
-    // Keep local removal if backend is unreachable or offline.
+  if (authTokenFor('pharmacy-super-admin/settings/logo', 'superAdmin')) {
+    await deleteSuperAdminLogo()
   }
 }
 
@@ -808,6 +807,143 @@ function broadcastPharmacyLogoChange(meta) {
   }
 }
 
+let inFlightPharmacyRemoteFetch = null
+let lastPharmacyRemoteCheckedAt = 0
+
+async function fetchRemotePharmacyLogoRecord(explicitScope) {
+  if (typeof fetch !== 'function') return { status: 'unavailable', record: null }
+  const token = authTokenFor('pharmacy/branding/logo')
+  if (!token) return { status: 'unavailable', record: null }
+  if (inFlightPharmacyRemoteFetch) return inFlightPharmacyRemoteFetch
+
+  const scopeId = resolveActivePharmacyScope(explicitScope)
+  const recordKey = getPharmacyLogoRecordKey(scopeId)
+
+  inFlightPharmacyRemoteFetch = (async () => {
+    try {
+      const response = await fetch(`${apiUrl('pharmacy/branding/logo')}?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'ngrok-skip-browser-warning': 'true',
+        },
+      })
+
+      lastPharmacyRemoteCheckedAt = Date.now()
+
+      if (response.status === 404 || response.status === 204) {
+        return { status: 'removed', record: null }
+      }
+      if (!response.ok) {
+        return { status: 'unavailable', record: null }
+      }
+
+      const responseType = String(response.headers?.get?.('content-type') || '')
+        .toLowerCase()
+        .split(';')[0]
+        .trim()
+      const blob = await response.blob()
+      const blobType = String(blob?.type || '').toLowerCase().split(';')[0].trim()
+      const mimeType = blobType || responseType
+
+      if (!blob || blob.size <= 0 || !mimeType.startsWith('image/')) {
+        return { status: 'unavailable', record: null }
+      }
+
+      let safeBlob = blob
+      if (mimeType === 'image/svg+xml' && typeof blob.text === 'function') {
+        try {
+          const sanitized = sanitizeSvgMarkup(await blob.text())
+          safeBlob = new Blob([sanitized], { type: 'image/svg+xml' })
+        } catch {
+          return { status: 'unavailable', record: null }
+        }
+      }
+
+      const signature = await computeBlobSignature(safeBlob)
+      const updatedAt = new Date().toISOString()
+      return {
+        status: 'ok',
+        record: {
+          key: recordKey,
+          scopeId,
+          blob: safeBlob,
+          fileName: 'pharmacy-logo',
+          mimeType,
+          size: safeBlob.size,
+          width: 0,
+          height: 0,
+          updatedAt,
+          signature,
+          source: 'remote',
+          syncedWithBackend: true,
+        },
+      }
+    } catch {
+      return { status: 'unavailable', record: null }
+    } finally {
+      inFlightPharmacyRemoteFetch = null
+    }
+  })()
+
+  return inFlightPharmacyRemoteFetch
+}
+
+export async function revalidatePharmacyLogo({ force = false, explicitScope } = {}) {
+  if (!force && Date.now() - lastPharmacyRemoteCheckedAt < 1500) {
+    return { status: 'skipped', record: null }
+  }
+  const scopeId = resolveActivePharmacyScope(explicitScope)
+  const recordKey = getPharmacyLogoRecordKey(scopeId)
+  let localRecord = null
+  try {
+    localRecord = await runLogoTransaction('readonly', (store) => store.get(recordKey))
+  } catch { /* ignore IndexedDB read error */ }
+
+  const remote = await fetchRemotePharmacyLogoRecord(scopeId)
+
+  if (remote.status === 'removed') {
+    if (localRecord) {
+      try {
+        await runLogoTransaction('readwrite', (store) => store.delete(recordKey))
+      } catch { /* ignore IndexedDB delete error */ }
+      writeStoredPharmacyLogoMeta(scopeId, null)
+      broadcastPharmacyLogoChange({ hasCustomLogo: false, scopeId })
+      return { status: 'removed', record: null }
+    }
+    return { status: 'unchanged', record: null }
+  }
+
+  if (remote.status !== 'ok' || !remote.record) {
+    return { status: 'unavailable', record: localRecord || null }
+  }
+
+  const next = remote.record
+  const localSig = localRecord?.signature || (localRecord?.blob ? await computeBlobSignature(localRecord.blob) : '')
+  if (localRecord?.blob && localSig && localSig === next.signature && localRecord.mimeType === next.mimeType) {
+    return { status: 'unchanged', record: localRecord }
+  }
+
+  try {
+    await runLogoTransaction('readwrite', (store) => store.put(next))
+  } catch { /* ignore IndexedDB cache write errors */ }
+
+  const meta = {
+    hasCustomLogo: true,
+    scopeId,
+    fileName: next.fileName,
+    mimeType: next.mimeType,
+    size: next.size,
+    width: 0,
+    height: 0,
+    updatedAt: next.updatedAt,
+    version: next.signature || next.updatedAt,
+  }
+  writeStoredPharmacyLogoMeta(scopeId, meta)
+  broadcastPharmacyLogoChange(meta)
+  return { status: 'updated', record: next }
+}
+
 export async function savePharmacyLogo(preparedLogo, explicitScope) {
   if (!preparedLogo?.blob) {
     throw new Error('No valid logo image selected.')
@@ -816,6 +952,10 @@ export async function savePharmacyLogo(preparedLogo, explicitScope) {
   const recordKey = getPharmacyLogoRecordKey(scopeId)
   const updatedAt = new Date().toISOString()
   const signature = await computeBlobSignature(preparedLogo.blob)
+
+  if (authTokenFor('pharmacy/settings/logo', 'pharmacyAdmin')) {
+    await uploadPharmacyLogo(preparedLogo.blob, preparedLogo.fileName || 'pharmacy-logo.png')
+  }
 
   const record = {
     key: recordKey,
@@ -828,6 +968,8 @@ export async function savePharmacyLogo(preparedLogo, explicitScope) {
     height: preparedLogo.height || 0,
     updatedAt,
     signature,
+    source: 'local',
+    syncedWithBackend: true,
   }
 
   await runLogoTransaction('readwrite', (store) => store.put(record))
@@ -850,29 +992,41 @@ export async function savePharmacyLogo(preparedLogo, explicitScope) {
 export async function loadPharmacyLogo(explicitScope) {
   const scopeId = resolveActivePharmacyScope(explicitScope)
   const recordKey = getPharmacyLogoRecordKey(scopeId)
-  const meta = readStoredPharmacyLogoMeta(scopeId)
-  if (meta === null) {
-    try {
-      const existing = await runLogoTransaction('readonly', (store) => store.get(recordKey))
-      if (existing && existing.blob) {
-        return existing
-      }
-    } catch { /* ignore IndexedDB read errors */ }
-    return null
-  }
-
   try {
-    const record = await runLogoTransaction('readonly', (store) => store.get(recordKey))
-    if (record && record.blob) {
-      return record
+    const existing = await runLogoTransaction('readonly', (store) => store.get(recordKey))
+    if (existing && existing.blob) {
+      return existing
     }
-  } catch { /* ignore IndexedDB read errors */ }
+  } catch { /* fall through to remote fetch */ }
+
+  const remote = await fetchRemotePharmacyLogoRecord(scopeId)
+  if (remote.status === 'ok' && remote.record) {
+    const remoteRecord = remote.record
+    try {
+      await runLogoTransaction('readwrite', (store) => store.put(remoteRecord))
+    } catch { /* ignore IndexedDB cache write errors */ }
+    writeStoredPharmacyLogoMeta(scopeId, {
+      hasCustomLogo: true,
+      scopeId,
+      fileName: remoteRecord.fileName,
+      mimeType: remoteRecord.mimeType,
+      size: remoteRecord.size,
+      width: 0,
+      height: 0,
+      updatedAt: remoteRecord.updatedAt,
+      version: remoteRecord.signature || remoteRecord.updatedAt,
+    })
+    return remoteRecord
+  }
 
   writeStoredPharmacyLogoMeta(scopeId, null)
   return null
 }
 
 export async function removePharmacyLogo(explicitScope) {
+  if (authTokenFor('pharmacy/settings/logo', 'pharmacyAdmin')) {
+    await deletePharmacyLogo()
+  }
   const scopeId = resolveActivePharmacyScope(explicitScope)
   const recordKey = getPharmacyLogoRecordKey(scopeId)
   try {

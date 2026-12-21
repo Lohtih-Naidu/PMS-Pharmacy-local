@@ -1484,6 +1484,9 @@ public class PharmacySuperAdminController : ControllerBase
 
         await _db.SaveChangesAsync();
 
+        if (_realtime != null)
+            try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName); } catch { }
+
         return Ok(new
         {
             Success = true,
@@ -1560,6 +1563,9 @@ public class PharmacySuperAdminController : ControllerBase
         AddAudit("Update Application Logo", $"Pharmacy Super Admin updated application logo ({safeFileName})");
         await _db.SaveChangesAsync(cancellationToken);
 
+        if (_realtime != null)
+            try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName, cancellationToken); } catch { }
+
         return Ok(new
         {
             Success = true,
@@ -1587,9 +1593,42 @@ public class PharmacySuperAdminController : ControllerBase
 
             AddAudit("Remove Application Logo", "Pharmacy Super Admin removed custom application logo");
             await _db.SaveChangesAsync(cancellationToken);
+
+            if (_realtime != null)
+                try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName, cancellationToken); } catch { }
         }
 
         return Ok(new { Success = true, Message = "Application logo removed." });
+    }
+
+    [AllowAnonymous]
+    [HttpGet("/api/public/branding")]
+    public async Task<IActionResult> GetPublicBranding(CancellationToken cancellationToken)
+    {
+        SetNoCacheHeaders();
+        var settings = await _db.PharmacySystemSettings.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .Select(x => new
+            {
+                x.AppName,
+                HasLogo = x.LogoData != null && x.LogoData.Length > 0,
+                x.LogoUpdatedAt,
+                x.UpdatedAt
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var appName = string.IsNullOrWhiteSpace(settings?.AppName) ? "PMS" : settings.AppName.Trim();
+        var hasLogo = settings?.HasLogo ?? false;
+        var versionTicks = settings?.LogoUpdatedAt?.Ticks ?? settings?.UpdatedAt.Ticks ?? 0;
+
+        return Ok(new
+        {
+            Success = true,
+            AppName = appName,
+            HasLogo = hasLogo,
+            LogoUrl = hasLogo ? $"/api/public/branding/logo?v={versionTicks}" : null,
+            UpdatedAt = settings?.LogoUpdatedAt ?? settings?.UpdatedAt
+        });
     }
 
     [AllowAnonymous]

@@ -91,8 +91,10 @@ public class PharmacyService : IPharmacyService
         DispensePrescriptionDto dto,
         int pharmacyId,
         int branchId,
-        int userId)
+        int userId,
+        string? idempotencyKey = null)
     {
+        var correlationId = Guid.NewGuid().ToString("N")[..12];
         var scopedBranch =
             await GetActiveBranchAsync(
                 pharmacyId,
@@ -420,17 +422,6 @@ public class PharmacyService : IPharmacyService
                 dbTokenState = "read_failed";
             }
 
-            return "Medicines dispensed successfully.";
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await transaction.RollbackAsync();
-            throw;
-        }
-        catch
-        {
-            await transaction.RollbackAsync();
-            throw;
             _logger.LogWarning(
                 "Dispense concurrency conflict attempt={Attempt}/{MaxAttempts} correlationId={CorrelationId} pharmacy={PharmacyId} branch={BranchId} rx={PrescriptionId} entity={EntityType} key={Key} originalToken={OriginalToken} currentToken={CurrentToken} dbToken={DbToken}",
                 attempt, maxAttempts, correlationId, pharmacyId, branchId, prescriptionId, entityType, keyValues, origToken, currToken, dbTokenState);
