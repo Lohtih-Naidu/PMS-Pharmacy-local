@@ -159,18 +159,13 @@ export default function PharmacistMedicines() {
       if (branchId) listParams.branchId = branchId
 
       const res = await listMedicines(listParams, { cache: 'no-store', dedupe: false })
-      const res = await listMedicines(listParams, { cache: 'no-store' })
       const serverList = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
       let combined = serverList
 
       try {
         const invParams = branchId ? { branchId } : {}
-        const invRes = await getPharmacistInventory(invParams, { cache: 'no-store', dedupe: false })
-        const inventory = returnList(invRes)
-        if (inventory.length > 0) {
-          combined = applyReturnedInventory(combined, inventory)
         const [invRes, detailsRes, pharmSettingsRes] = await Promise.allSettled([
-          getPharmacistInventory(invParams, { cache: 'no-store' }),
+          getPharmacistInventory(invParams, { cache: 'no-store', dedupe: false }),
           getInventoryStockDetails({ pageNumber: 1, pageSize: 100 }, { authRole: 'pharmacist', cache: 'no-store' }).catch(() => null),
           getPharmacySettings({ authRole: 'pharmacist', cache: 'no-store' }).catch(() => null),
         ])
@@ -292,18 +287,13 @@ export default function PharmacistMedicines() {
     window.addEventListener('pms:stock-updated', handleSync)
     window.addEventListener('pms:medicine-returns-updated', handleSync)
     window.addEventListener('focus', handleSync)
-    window.addEventListener('storage', handleSync)
-    return () => {
-      window.removeEventListener('pms:medicines-updated', handleSync)
-      window.removeEventListener('pms:stock-updated', handleSync)
-      window.removeEventListener('pms:medicine-returns-updated', handleSync)
-      window.removeEventListener('focus', handleSync)
-      window.removeEventListener('storage', handleSync)
     window.addEventListener('storage', handleStorageSync)
     document.addEventListener('visibilitychange', handleVisibilitySync)
     return () => {
       window.removeEventListener('pms:medicines-updated', handleSync)
       window.removeEventListener('pms:stock-updated', handleSync)
+      window.removeEventListener('pms:medicine-returns-updated', handleSync)
+      window.removeEventListener('focus', handleSync)
       window.removeEventListener('storage', handleStorageSync)
       document.removeEventListener('visibilitychange', handleVisibilitySync)
     }
