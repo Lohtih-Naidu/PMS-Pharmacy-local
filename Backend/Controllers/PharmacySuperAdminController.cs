@@ -26,6 +26,7 @@ public class PharmacySuperAdminController : ControllerBase
     private readonly PmsCashfreeSupport _cashfreeSupport;
     private readonly SubscriptionEntitlementService _entitlementService;
     private readonly IPharmacyRealtimeNotifier? _realtime;
+    private readonly ILogger<PharmacySuperAdminController>? _logger;
 
     // Pharmacy Admin sidebar modules. Super Admin grants View/Create/Edit/Delete
     // only against these modules; no hidden/internal API module names are exposed.
@@ -78,7 +79,8 @@ public class PharmacySuperAdminController : ControllerBase
         IConfiguration configuration,
         PmsCashfreeSupport cashfreeSupport,
         SubscriptionEntitlementService entitlementService,
-        IPharmacyRealtimeNotifier? realtime = null)
+        IPharmacyRealtimeNotifier? realtime = null,
+        ILogger<PharmacySuperAdminController>? logger = null)
     {
         _db = db;
         _emailService = emailService;
@@ -86,6 +88,7 @@ public class PharmacySuperAdminController : ControllerBase
         _cashfreeSupport = cashfreeSupport;
         _entitlementService = entitlementService;
         _realtime = realtime;
+        _logger = logger;
     }
 
     // ============================================================
@@ -1394,6 +1397,10 @@ public class PharmacySuperAdminController : ControllerBase
 
                 settings.UpdatedAt,
 
+                LastUpdatedAt = settings.UpdatedAt,
+
+                RowVersion = settings.UpdatedAt.Ticks.ToString(),
+
                 settings.UpdatedByUserId
             }
         });
@@ -1441,10 +1448,18 @@ public class PharmacySuperAdminController : ControllerBase
             });
         }
 
-        var settings =
-            await _db.PharmacySystemSettings
-                .OrderBy(x => x.Id)
-                .FirstOrDefaultAsync();
+        var settings = dto.Id.HasValue && dto.Id.Value > 0
+            ? await _db.PharmacySystemSettings.FirstOrDefaultAsync(x => x.Id == dto.Id.Value)
+            : await _db.PharmacySystemSettings.OrderBy(x => x.Id).FirstOrDefaultAsync();
+
+        if (dto.Id.HasValue && dto.Id.Value > 0 && settings == null)
+        {
+            return NotFound(new
+            {
+                code = "SETTINGS_NOT_FOUND",
+                message = "System settings were not found."
+            });
+        }
 
         if (settings == null)
         {
@@ -1453,6 +1468,32 @@ public class PharmacySuperAdminController : ControllerBase
 
             _db.PharmacySystemSettings
                 .Add(settings);
+        }
+        else if (!string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            var currentVersion = settings.UpdatedAt.Ticks.ToString();
+            if (!string.Equals(dto.RowVersion.Trim(), currentVersion, StringComparison.Ordinal))
+            {
+                _logger?.LogWarning(
+                    "System settings concurrency conflict SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                    CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+                return Conflict(new
+                {
+                    code = "SETTINGS_CONCURRENCY_CONFLICT",
+                    message = "System settings were modified by another request. Reload the latest settings and try again."
+                });
+            }
+        }
+        else if (dto.LastUpdatedAt.HasValue && dto.LastUpdatedAt.Value.Ticks != settings.UpdatedAt.Ticks)
+        {
+            _logger?.LogWarning(
+                "System settings timestamp conflict SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
         }
 
         settings.AppName =
@@ -1476,13 +1517,27 @@ public class PharmacySuperAdminController : ControllerBase
             CurrentUserId();
 
         settings.UpdatedAt =
-            DateTime.UtcNow;
+            TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
 
         AddAudit(
             "Update System Settings",
             "Pharmacy Super Admin updated system settings");
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "System settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         if (_realtime != null)
             try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName); } catch { }
@@ -1496,6 +1551,7 @@ public class PharmacySuperAdminController : ControllerBase
 
             Settings = new
             {
+                settings.Id,
                 settings.AppName,
                 settings.Timezone,
                 settings.Currency,
@@ -1505,7 +1561,10 @@ public class PharmacySuperAdminController : ControllerBase
                     ? "Enabled"
                     : "Disabled",
 
-                settings.ConfigurationNotes
+                settings.ConfigurationNotes,
+                settings.UpdatedAt,
+                LastUpdatedAt = settings.UpdatedAt,
+                RowVersion = settings.UpdatedAt.Ticks.ToString()
             }
         });
     }
@@ -1542,7 +1601,7 @@ public class PharmacySuperAdminController : ControllerBase
             });
         }
 
-        var now = DateTime.UtcNow;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
         var settings = await _db.PharmacySystemSettings.OrderBy(x => x.Id).FirstOrDefaultAsync(cancellationToken);
         if (settings == null)
         {
@@ -1561,7 +1620,21 @@ public class PharmacySuperAdminController : ControllerBase
         settings.UpdatedByUserId = CurrentUserId();
 
         AddAudit("Update Application Logo", $"Pharmacy Super Admin updated application logo ({safeFileName})");
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Platform payment settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         if (_realtime != null)
             try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName, cancellationToken); } catch { }
@@ -1588,11 +1661,25 @@ public class PharmacySuperAdminController : ControllerBase
             settings.LogoContentType = null;
             settings.LogoFileName = null;
             settings.LogoUpdatedAt = null;
-            settings.UpdatedAt = DateTime.UtcNow;
+            settings.UpdatedAt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
             settings.UpdatedByUserId = CurrentUserId();
 
             AddAudit("Remove Application Logo", "Pharmacy Super Admin removed custom application logo");
+            try
+        {
             await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Platform payment settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
             if (_realtime != null)
                 try { await _realtime.PublishBrandingUpdatedAsync(null, "system", settings.AppName, cancellationToken); } catch { }
@@ -1659,7 +1746,9 @@ public class PharmacySuperAdminController : ControllerBase
         string Environment,
         string KeyId,
         string? KeySecret,
-        string? WebhookSecret);
+        string? WebhookSecret,
+        string? RowVersion = null,
+        DateTime? LastUpdatedAt = null);
 
     [HttpGet("settings/payment")]
     public async Task<IActionResult> GetPlatformPaymentSettings(CancellationToken cancellationToken)
@@ -1714,6 +1803,8 @@ public class PharmacySuperAdminController : ControllerBase
                 HasKeySecret = hasValidSecret,
                 HasWebhookSecret = hasValidSecret,
                 profile.UpdatedAt,
+                LastUpdatedAt = profile.UpdatedAt,
+                RowVersion = profile.UpdatedAt.Ticks.ToString(),
                 Source = "Database"
             }
         });
@@ -1734,6 +1825,33 @@ public class PharmacySuperAdminController : ControllerBase
 
         var existing = await _db.PharmacyPaymentProfiles
             .SingleOrDefaultAsync(x => x.PharmacyId == PharmacySubscriptionCashfree.PlatformProfileId, cancellationToken);
+
+        if (existing != null && !string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            var currentVersion = existing.UpdatedAt.Ticks.ToString();
+            if (!string.Equals(dto.RowVersion.Trim(), currentVersion, StringComparison.Ordinal))
+            {
+                _logger?.LogWarning(
+                    "Platform payment settings concurrency conflict SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                    CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+                return Conflict(new
+                {
+                    code = "SETTINGS_CONCURRENCY_CONFLICT",
+                    message = "System settings were modified by another request. Reload the latest settings and try again."
+                });
+            }
+        }
+        else if (existing != null && dto.LastUpdatedAt.HasValue && dto.LastUpdatedAt.Value.Ticks != existing.UpdatedAt.Ticks)
+        {
+            _logger?.LogWarning(
+                "Platform payment settings timestamp conflict SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         var identityOrEnvChanged = existing == null ||
             !string.Equals(existing.PlatformAppId, keyId, StringComparison.Ordinal) ||
@@ -1770,7 +1888,21 @@ public class PharmacySuperAdminController : ControllerBase
             existing.UpdatedAt = now;
         }
 
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Platform payment settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         if (identityOrEnvChanged || !string.IsNullOrWhiteSpace(dto.KeySecret) || !existing.ActivePlatformCredentialVersionId.HasValue)
         {
@@ -1787,12 +1919,40 @@ public class PharmacySuperAdminController : ControllerBase
                 CreatedAt = now
             };
             _db.PlatformCashfreeCredentialVersions.Add(version);
+            try
+        {
             await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Platform payment settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
             existing.ActivePlatformCredentialVersionId = version.Id;
         }
 
         AddAudit("Update Platform Payment Settings", $"Pharmacy Super Admin updated platform Cashfree profile ({env})");
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Platform payment settings concurrency exception SuperAdminId={SuperAdminId} RequestId={RequestId} FailedAt={FailedAt}",
+                CurrentUserId(), HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         return Ok(new
         {

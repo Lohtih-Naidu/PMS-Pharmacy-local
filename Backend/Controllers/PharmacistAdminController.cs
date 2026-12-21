@@ -1089,17 +1089,21 @@ public class PharmacistAdminController : PharmacyApiControllerBase
         int id,
         [FromBody] List<PharmacyPermissionDto> dto)
     {
+        if (!await _permissionChecker.HasPermissionAsync(UserId, "Roles & Permissions", "Edit"))
+        {
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new
+                {
+                    success = false,
+                    code = "ROLE_PERMISSION_EDIT_REQUIRED",
+                    message = "You do not have Edit permission for Roles & Permissions."
+                });
+        }
+
         var internalPharmacistId = await ResolvePharmacistUserIdAsync(id);
         if (!internalPharmacistId.HasValue)
             return NotFound(new { Success = false, Message = "Pharmacist was not found in your pharmacy." });
-
-        var permissionError =
-            await CheckPermission(
-                "Roles & Permissions",
-                "Edit");
-
-        if (permissionError != null)
-            return permissionError;
 
         dto ??=
             new List<PharmacyPermissionDto>();

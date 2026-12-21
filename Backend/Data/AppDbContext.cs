@@ -749,6 +749,13 @@ public DbSet<Branch> Branches { get; set; }
         modelBuilder.Entity<PharmacyBranchSetting>()
             .Property(x => x.MaximumAllowedDiscount)
             .HasPrecision(18, 2);
+
+        modelBuilder.Entity<PharmacyBranchSetting>()
+            .Property(x => x.RowVersion)
+            .HasColumnType("timestamp(6)")
+            .IsRowVersion()
+            .ValueGeneratedOnAddOrUpdate()
+            .IsConcurrencyToken();
     }
 
 
