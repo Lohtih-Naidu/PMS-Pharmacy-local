@@ -1438,6 +1438,9 @@ namespace AuthDemo.Migrations
 
                     b.HasIndex("PrescriptionId");
 
+                    b.HasIndex("PharmacyId", "BillDate", "PaymentStatus")
+                        .HasDatabaseName("IX_PharmacyBills_PharmacyId_BillDate_PaymentStatus");
+
                     b.HasIndex("PharmacyId", "BranchId", "PaymentStatus", "BillDate")
                         .HasDatabaseName("IX_PharmacyBills_PharmacyId_BranchId_PaymentStatus_BillDate");
 
@@ -3030,6 +3033,14 @@ namespace AuthDemo.Migrations
 
                     MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("AllowedPermissionKeysJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
+
+                    b.Property<string>("AllowedRolesJson")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
                     b.Property<int?>("AmountPaise")
                         .HasColumnType("int");
 
@@ -3044,8 +3055,24 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("varchar(32)");
 
+                    b.Property<int>("EntitlementVersion")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FeaturesJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
+
                     b.Property<bool>("IsPublished")
                         .HasColumnType("tinyint(1)");
+
+                    b.Property<int?>("MaxAdmins")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("MaxBranches")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("MaxPharmacists")
+                        .HasColumnType("int");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -3074,6 +3101,14 @@ namespace AuthDemo.Migrations
                     b.Property<int?>("AdminId")
                         .HasColumnType("int");
 
+                    b.Property<string>("AllowedPermissionKeysJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
+
+                    b.Property<string>("AllowedRolesJson")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
                     b.Property<int>("BillingIntervalMonths")
                         .HasColumnType("int");
 
@@ -3091,6 +3126,10 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
@@ -3099,8 +3138,15 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("varchar(256)");
 
+                    b.Property<int>("EntitlementVersion")
+                        .HasColumnType("int");
+
                     b.Property<DateTime?>("ExpiresAt")
                         .HasColumnType("datetime(6)");
+
+                    b.Property<string>("FeaturesJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
 
                     b.Property<string>("FullName")
                         .IsRequired()
@@ -3120,6 +3166,15 @@ namespace AuthDemo.Migrations
                     b.Property<string>("InvitationHash")
                         .HasMaxLength(64)
                         .HasColumnType("varchar(64)");
+
+                    b.Property<int?>("MaxAdmins")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("MaxBranches")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("MaxPharmacists")
+                        .HasColumnType("int");
 
                     b.Property<string>("Message")
                         .HasMaxLength(2000)
@@ -3163,6 +3218,10 @@ namespace AuthDemo.Migrations
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("varchar(20)");
+
+                    b.Property<string>("PlanCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<int>("PlanId")
                         .HasColumnType("int");
@@ -3568,6 +3627,9 @@ namespace AuthDemo.Migrations
                         .IsUnique()
                         .HasFilter("[RequestId] IS NOT NULL");
 
+                    b.HasIndex("PharmacyId", "PrescriptionDate")
+                        .HasDatabaseName("IX_Prescriptions_PharmacyId_PrescriptionDate");
+
                     b.HasIndex("SourceSystem", "ExternalPrescriptionId")
                         .IsUnique()
                         .HasFilter("[ExternalPrescriptionId] IS NOT NULL");
@@ -3684,7 +3746,7 @@ namespace AuthDemo.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("longtext");
+                        .HasColumnType("varchar(255)");
 
                     b.Property<string>("SupplierContactPhone")
                         .IsRequired()
@@ -3702,6 +3764,9 @@ namespace AuthDemo.Migrations
 
                     b.HasIndex("PharmacyId", "BranchId", "OrderNumber")
                         .IsUnique();
+
+                    b.HasIndex("PharmacyId", "OrderDate", "Status")
+                        .HasDatabaseName("IX_PurchaseOrders_PharmacyId_OrderDate_Status");
 
                     b.ToTable("PurchaseOrders");
                 });
@@ -4117,6 +4182,13 @@ namespace AuthDemo.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
 
+                    b.Property<int?>("AssignedRoleId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("AssignedRoleName")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
                     b.Property<int?>("BranchId")
                         .HasColumnType("int");
 
@@ -4204,6 +4276,9 @@ namespace AuthDemo.Migrations
                     b.HasIndex("PharmacyId");
 
                     b.HasIndex("Role", "AccountStatus");
+
+                    b.HasIndex("Role", "IsActive", "PharmacyId")
+                        .HasDatabaseName("IX_Users_Role_IsActive_PharmacyId");
 
                     b.ToTable("Users");
                 });

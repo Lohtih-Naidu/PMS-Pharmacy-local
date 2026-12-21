@@ -24,22 +24,68 @@ public class PharmacySuperAdminController : ControllerBase
     private readonly IEmailService _emailService;
     private readonly IConfiguration _configuration;
     private readonly PmsCashfreeSupport _cashfreeSupport;
+    private readonly SubscriptionEntitlementService _entitlementService;
+    private readonly IPharmacyRealtimeNotifier? _realtime;
 
     // Pharmacy Admin sidebar modules. Super Admin grants View/Create/Edit/Delete
     // only against these modules; no hidden/internal API module names are exposed.
     private static readonly string[] PermissionModules =
         AuthDemo.Constants.PermissionModules.PharmacyAdmin;
 
+    private sealed record AssignableAdminRole(int RoleId, string RoleName, string Description);
+
+    private static readonly AssignableAdminRole[] AssignableAdminRoles =
+    {
+        new(4, "Pharmacy Admin", "Full pharmacy administration access"),
+        new(2, "Branch Manager", "Branch-level pharmacy operations and staff management"),
+        new(3, "Inventory & Billing Admin", "Inventory, supplier, purchase order, and billing administration")
+    };
+
+    private static bool IsSuperAdminRoleName(string? roleName)
+    {
+        if (string.IsNullOrWhiteSpace(roleName))
+            return false;
+        var normalized = roleName.Trim().Replace(" ", string.Empty).ToLowerInvariant();
+        return normalized.Contains("superadmin") || normalized == "platformadmin";
+    }
+
+    private static AssignableAdminRole? ResolveAssignableRole(int? roleId, string? roleName)
+    {
+        if (roleId.HasValue && roleName is not null)
+        {
+            return AssignableAdminRoles.FirstOrDefault(r =>
+                r.RoleId == roleId.Value &&
+                string.Equals(r.RoleName, roleName.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+        if (roleId.HasValue)
+            return AssignableAdminRoles.FirstOrDefault(r => r.RoleId == roleId.Value);
+        if (!string.IsNullOrWhiteSpace(roleName))
+            return AssignableAdminRoles.FirstOrDefault(r =>
+                string.Equals(r.RoleName, roleName.Trim(), StringComparison.OrdinalIgnoreCase));
+        return null;
+    }
+
+    private void SetNoCacheHeaders()
+    {
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+    }
+
     public PharmacySuperAdminController(
         AppDbContext db,
         IEmailService emailService,
         IConfiguration configuration,
-        PmsCashfreeSupport cashfreeSupport)
+        PmsCashfreeSupport cashfreeSupport,
+        SubscriptionEntitlementService entitlementService,
+        IPharmacyRealtimeNotifier? realtime = null)
     {
         _db = db;
         _emailService = emailService;
         _configuration = configuration;
         _cashfreeSupport = cashfreeSupport;
+        _entitlementService = entitlementService;
+        _realtime = realtime;
     }
 
     // ============================================================
@@ -462,6 +508,8 @@ public class PharmacySuperAdminController : ControllerBase
 
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(temporaryPassword),
             Role = "PharmacyAdmin",
+            AssignedRoleId = 4,
+            AssignedRoleName = "Pharmacy Admin",
 
             // Pharmacy will be assigned separately
             PharmacyId = null,
@@ -474,6 +522,10 @@ public class PharmacySuperAdminController : ControllerBase
             MustChangePassword = true,
             CreatedAt = DateTime.UtcNow
         };
+
+        await using var tx = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
 
         _db.Users.Add(admin);
         AddAudit("Create Pharmacy Admin", $"Unassigned Pharmacy Admin '{email}' created.");
@@ -499,6 +551,12 @@ public class PharmacySuperAdminController : ControllerBase
 
         _db.UserPermissions.AddRange(adminDefaultPermissions);
         await _db.SaveChangesAsync();
+
+        if (tx != null)
+            await tx.CommitAsync();
+
+        if (_realtime != null)
+            try { await _realtime.PublishSuperAdminReportsChangedAsync(new[] { "admins", "reports" }, admin.PharmacyId); } catch { }
 
         var loginUrl = _configuration["PharmacyFrontend:LoginUrl"];
         var emailSent = false; string? emailWarning = null;
@@ -531,6 +589,7 @@ public class PharmacySuperAdminController : ControllerBase
     [HttpGet("admins")]
     public async Task<IActionResult> GetAdmins()
     {
+        SetNoCacheHeaders();
         var admins = await _db.Users
             .AsNoTracking()
             .Where(x => x.Role == "PharmacyAdmin")
@@ -542,6 +601,8 @@ public class PharmacySuperAdminController : ControllerBase
                 x.Email,
                 x.MobileNumber,
                 x.Role,
+                RoleId = x.AssignedRoleId ?? 4,
+                RoleName = x.AssignedRoleName ?? "Pharmacy Admin",
                 x.PharmacyId,
                 PharmacyName = x.Pharmacy != null ? x.Pharmacy.Name : string.Empty,
                 Pharmacy = x.Pharmacy == null ? null : new
@@ -686,6 +747,7 @@ public class PharmacySuperAdminController : ControllerBase
     [HttpGet("admins/{id:int}/permissions")]
     public async Task<IActionResult> GetAdminPermissions(int id)
     {
+        SetNoCacheHeaders();
         var admin = await _db.Users.AsNoTracking()
             .Where(x => x.Id == id && x.Role == "PharmacyAdmin")
             .Select(x => new
@@ -695,6 +757,8 @@ public class PharmacySuperAdminController : ControllerBase
                 x.Email,
                 x.MobileNumber,
                 x.Role,
+                RoleId = x.AssignedRoleId ?? 4,
+                RoleName = x.AssignedRoleName ?? "Pharmacy Admin",
                 x.PharmacyId,
                 PharmacyName = x.Pharmacy != null ? x.Pharmacy.Name : string.Empty
             })
@@ -728,6 +792,8 @@ public class PharmacySuperAdminController : ControllerBase
             Email = admin.Email,
             MobileNumber = admin.MobileNumber,
             Role = admin.Role,
+            RoleId = admin.RoleId,
+            RoleName = admin.RoleName,
             PharmacyId = admin.PharmacyId,
             PharmacyName = admin.PharmacyName,
             Permissions = permissions
@@ -750,6 +816,10 @@ public class PharmacySuperAdminController : ControllerBase
             .GroupBy(x => x.Module.Trim(), StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() > 1).Select(g => g.Key).ToList();
         if (duplicates.Count > 0) return BadRequest(new { Success = false, Message = "Duplicate permission modules are not allowed.", Modules = duplicates });
+
+        await using var tx = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
 
         var existing = await _db.UserPermissions.Where(x => x.UserId == id).ToListAsync();
         var byModule = existing.ToDictionary(x => x.Module, StringComparer.OrdinalIgnoreCase);
@@ -783,13 +853,173 @@ public class PharmacySuperAdminController : ControllerBase
             permission.UpdatedAt = DateTime.UtcNow;
         }
 
+        AddAudit(
+            "Update Admin Permissions",
+            $"Updated permissions for Pharmacy Admin ID {id} ({admin.Email}).",
+            branchId: admin.BranchId);
+
         await _db.SaveChangesAsync();
+        if (tx != null)
+            await tx.CommitAsync();
+
+        if (_realtime != null)
+            try { await _realtime.PublishPermissionsUpdatedAsync(admin.Id, admin.PharmacyId, admin.AssignedRoleId ?? 4, admin.AssignedRoleName ?? "Pharmacy Admin"); } catch { }
+
         return Ok(new
         {
             Success = true,
             Message = "Pharmacy Admin user permissions updated successfully.",
             UserId = admin.Id,
-            Name = admin.Name
+            Name = admin.Name,
+            RoleId = admin.AssignedRoleId ?? 4,
+            RoleName = admin.AssignedRoleName ?? "Pharmacy Admin"
+        });
+    }
+
+    [HttpGet("admins/{id:int}/role")]
+    public async Task<IActionResult> GetAdminRole(int id)
+    {
+        SetNoCacheHeaders();
+        var admin = await _db.Users.AsNoTracking()
+            .Where(x => x.Id == id && x.Role == "PharmacyAdmin")
+            .Select(x => new
+            {
+                x.Id,
+                x.Name,
+                x.Email,
+                RoleId = x.AssignedRoleId ?? 4,
+                RoleName = x.AssignedRoleName ?? "Pharmacy Admin",
+                x.PharmacyId
+            })
+            .FirstOrDefaultAsync();
+
+        if (admin == null)
+            return NotFound(new { Success = false, Message = "Pharmacy Admin was not found." });
+
+        return Ok(new
+        {
+            Success = true,
+            UserId = admin.Id,
+            Name = admin.Name,
+            Email = admin.Email,
+            RoleId = admin.RoleId,
+            RoleName = admin.RoleName,
+            PharmacyId = admin.PharmacyId,
+            AvailableRoles = AssignableAdminRoles
+        });
+    }
+
+    [HttpPut("admins/{id:int}/role")]
+    public async Task<IActionResult> AssignAdminRole(int id, [FromBody] AssignAdminRoleDto dto)
+    {
+        if (dto == null || (!dto.RoleId.HasValue && string.IsNullOrWhiteSpace(dto.RoleName)))
+            return BadRequest(new { Success = false, Message = "RoleId or RoleName is required." });
+
+        if (IsSuperAdminRoleName(dto.RoleName) || dto.RoleId == 1)
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                Success = false,
+                Message = "Super Admin roles cannot be assigned to Pharmacy Admin users."
+            });
+
+        var resolvedRole = ResolveAssignableRole(dto.RoleId, dto.RoleName);
+        if (resolvedRole == null)
+            return BadRequest(new
+            {
+                Success = false,
+                Message = "Invalid or unsupported Pharmacy Admin role.",
+                AvailableRoles = AssignableAdminRoles
+            });
+
+        var admin = await _db.Users.FirstOrDefaultAsync(x => x.Id == id && x.Role == "PharmacyAdmin");
+        if (admin == null)
+            return NotFound(new { Success = false, Message = "Pharmacy Admin was not found." });
+
+        await using var tx = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
+        admin.AssignedRoleId = resolvedRole.RoleId;
+        admin.AssignedRoleName = resolvedRole.RoleName;
+
+        AddAudit(
+            "Assign Admin Role",
+            $"Assigned role '{resolvedRole.RoleName}' (ID {resolvedRole.RoleId}) to Pharmacy Admin ID {id}.",
+            branchId: admin.BranchId);
+
+        await _db.SaveChangesAsync();
+        if (tx != null)
+            await tx.CommitAsync();
+
+        if (_realtime != null)
+            try { await _realtime.PublishPermissionsUpdatedAsync(admin.Id, admin.PharmacyId, resolvedRole.RoleId, resolvedRole.RoleName); } catch { }
+
+        return Ok(new
+        {
+            Success = true,
+            Message = "Pharmacy Admin role updated successfully.",
+            UserId = admin.Id,
+            Name = admin.Name,
+            RoleId = resolvedRole.RoleId,
+            RoleName = resolvedRole.RoleName
+        });
+    }
+
+    [HttpGet("admins/{id:int}/access")]
+    public async Task<IActionResult> GetAdminAccess(int id)
+    {
+        SetNoCacheHeaders();
+        var admin = await _db.Users.AsNoTracking()
+            .Where(x => x.Id == id && x.Role == "PharmacyAdmin")
+            .Select(x => new
+            {
+                x.Id,
+                x.Name,
+                x.Email,
+                x.MobileNumber,
+                RoleId = x.AssignedRoleId ?? 4,
+                RoleName = x.AssignedRoleName ?? "Pharmacy Admin",
+                x.PharmacyId,
+                PharmacyName = x.Pharmacy != null ? x.Pharmacy.Name : string.Empty
+            })
+            .FirstOrDefaultAsync();
+
+        if (admin == null)
+            return NotFound(new { Success = false, Message = "Pharmacy Admin was not found." });
+
+        var saved = await _db.UserPermissions.AsNoTracking()
+            .Where(x => x.UserId == id)
+            .ToListAsync();
+
+        var permissions = PermissionModules.Select(module =>
+        {
+            var p = saved.FirstOrDefault(x => string.Equals(x.Module, module, StringComparison.OrdinalIgnoreCase));
+            return new
+            {
+                Module = module,
+                CanView = p?.CanView ?? true,
+                CanCreate = p?.CanCreate ?? true,
+                CanEdit = p?.CanEdit ?? true,
+                CanDelete = p?.CanDelete ?? true,
+                UpdatedAt = p?.UpdatedAt
+            };
+        }).ToList();
+
+        return Ok(new
+        {
+            Success = true,
+            Admin = new
+            {
+                admin.Id,
+                admin.Name,
+                admin.Email,
+                admin.MobileNumber,
+                admin.RoleId,
+                admin.RoleName,
+                admin.PharmacyId,
+                admin.PharmacyName
+            },
+            Permissions = permissions
         });
     }
 
@@ -879,6 +1109,9 @@ public class PharmacySuperAdminController : ControllerBase
 
         await _db.SaveChangesAsync();
 
+        if (_realtime != null)
+            try { await _realtime.PublishSuperAdminReportsChangedAsync(new[] { "admins", "reports" }, admin.PharmacyId); } catch { }
+
         return Ok(new
         {
             Success = true,
@@ -960,6 +1193,15 @@ public class PharmacySuperAdminController : ControllerBase
         }
 
         if (dto.IsActive &&
+            !admin.IsActive &&
+            admin.PharmacyId.HasValue)
+        {
+            var limitError = await _entitlementService.CheckAdminLimitAsync(admin.PharmacyId.Value);
+            if (limitError != null)
+                return limitError;
+        }
+
+        if (dto.IsActive &&
             admin.PharmacyId.HasValue &&
             admin.BranchId.HasValue)
         {
@@ -994,6 +1236,9 @@ public class PharmacySuperAdminController : ControllerBase
             branchId: admin.BranchId);
 
         await _db.SaveChangesAsync();
+
+        if (_realtime != null)
+            try { await _realtime.PublishSuperAdminReportsChangedAsync(new[] { "admins", "reports" }, admin.PharmacyId); } catch { }
 
         return Ok(new
         {
@@ -1061,6 +1306,9 @@ public class PharmacySuperAdminController : ControllerBase
             branchId: admin.BranchId);
 
         await _db.SaveChangesAsync();
+
+        if (_realtime != null)
+            try { await _realtime.PublishSuperAdminReportsChangedAsync(new[] { "admins", "reports" }, admin.PharmacyId); } catch { }
 
         return Ok(new
         {
@@ -2330,9 +2578,13 @@ public class PharmacySuperAdminController : ControllerBase
         [FromQuery] DateTime? startDate,
         [FromQuery] DateTime? endDate,
         [FromQuery] int? pharmacyId,
+        [FromQuery] int? adminId,
         CancellationToken ct = default)
     {
         Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+
         var tz = PharmacyReportQueryHelper.ResolveTimeZone();
         var todayLocal = PharmacyReportQueryHelper.TodayInTimeZone(tz);
         var from = (startDate ?? new DateTime(todayLocal.Year, todayLocal.Month, 1)).Date;
@@ -2342,129 +2594,142 @@ public class PharmacySuperAdminController : ControllerBase
         if ((through - from).TotalDays > 366)
             return BadRequest(new { success = false, message = "Date range cannot exceed 366 days." });
 
+        if (pharmacyId.HasValue && pharmacyId.Value <= 0)
+            return BadRequest(new { success = false, message = "pharmacyId must be positive." });
+        if (adminId.HasValue && adminId.Value <= 0)
+            return BadRequest(new { success = false, message = "adminId must be positive." });
+
         var (startUtc, exclusiveEndUtc) = PharmacyReportQueryHelper.ToUtcRange(from, through, tz);
 
-        var pharmaciesQuery = _db.Pharmacies.AsNoTracking();
-        if (pharmacyId.HasValue)
-        {
-            if (pharmacyId.Value <= 0)
-                return BadRequest(new { success = false, message = "pharmacyId must be positive." });
-            if (!await pharmaciesQuery.AnyAsync(p => p.Id == pharmacyId.Value, ct))
-                return NotFound(new { success = false, message = "Pharmacy not found." });
-            pharmaciesQuery = pharmaciesQuery.Where(p => p.Id == pharmacyId.Value);
-        }
-
-        var pharmacies = await pharmaciesQuery
-            .OrderBy(p => p.Name)
-            .Select(p => new { PharmacyId = p.Id, PharmacyName = p.Name, IsActive = p.IsActive })
-            .ToListAsync(ct);
-
-        var pharmacyIds = pharmacies.Select(p => p.PharmacyId).ToList();
-
-        var billTotals = await _db.PharmacyBills.AsNoTracking()
-            .Where(b => pharmacyIds.Contains(b.PharmacyId)
-                        && b.BillDate >= startUtc && b.BillDate < exclusiveEndUtc
-                        && b.PaymentStatus == "Paid")
-            .GroupBy(b => b.PharmacyId)
-            .Select(g => new
+        var assignmentsQuery =
+            from u in _db.Users.AsNoTracking()
+            join p in _db.Pharmacies.AsNoTracking() on u.PharmacyId equals p.Id
+            where u.Role == "PharmacyAdmin"
+                  && u.IsActive
+                  && u.PharmacyId != null
+                  && p.IsActive
+            select new
             {
-                PharmacyId = g.Key,
-                Sales = g.Sum(b => b.SubTotal),
-                Gst = g.Sum(b => b.GSTAmount),
-                Revenue = g.Sum(b => b.GrandTotal),
-                PaidBillCount = g.Count(),
-                LastBillDate = g.Max(b => (DateTime?)b.BillDate)
-            })
+                AdminId = u.Id,
+                AdminName = u.Name ?? u.Email ?? "Admin",
+                PharmacyId = p.Id,
+                PharmacyName = p.Name,
+                IsActive = p.IsActive
+            };
+
+        if (pharmacyId.HasValue)
+            assignmentsQuery = assignmentsQuery.Where(x => x.PharmacyId == pharmacyId.Value);
+        if (adminId.HasValue)
+            assignmentsQuery = assignmentsQuery.Where(x => x.AdminId == adminId.Value);
+
+        var assignments = await assignmentsQuery
+            .OrderBy(x => x.AdminName)
+            .ThenBy(x => x.AdminId)
             .ToListAsync(ct);
+
+        var pharmacyIds = assignments.Select(x => x.PharmacyId).Distinct().ToList();
+
+        var billTotals = pharmacyIds.Count == 0
+            ? new()
+            : await _db.PharmacyBills.AsNoTracking()
+                .Where(b => pharmacyIds.Contains(b.PharmacyId)
+                            && b.BillDate >= startUtc && b.BillDate < exclusiveEndUtc
+                            && b.PaymentStatus == "Paid")
+                .GroupBy(b => b.PharmacyId)
+                .Select(g => new
+                {
+                    PharmacyId = g.Key,
+                    Sales = g.Sum(b => b.SubTotal),
+                    Gst = g.Sum(b => b.GSTAmount),
+                    Revenue = g.Sum(b => b.GrandTotal),
+                    PaidBillCount = g.Count(),
+                    LastBillDate = g.Max(b => (DateTime?)b.BillDate)
+                })
+                .ToListAsync(ct);
         var billsByPharmacy = billTotals.ToDictionary(x => x.PharmacyId);
 
-        var purchaseTotals = await _db.PurchaseOrderItems.AsNoTracking()
-            .Where(i => pharmacyIds.Contains(i.PurchaseOrder.PharmacyId)
-                        && i.PurchaseOrder.OrderDate >= startUtc && i.PurchaseOrder.OrderDate < exclusiveEndUtc
-                        && i.PurchaseOrder.Status != "Cancelled")
-            .GroupBy(i => i.PurchaseOrder.PharmacyId)
-            .Select(g => new
-            {
-                PharmacyId = g.Key,
-                Purchases = g.Sum(i => (i.ReceivedQuantity > 0 ? i.ReceivedQuantity : i.OrderedQuantity) * i.UnitCost)
-            })
-            .ToListAsync(ct);
+        var purchaseTotals = pharmacyIds.Count == 0
+            ? new()
+            : await _db.PurchaseOrderItems.AsNoTracking()
+                .Where(i => pharmacyIds.Contains(i.PurchaseOrder.PharmacyId)
+                            && i.PurchaseOrder.OrderDate >= startUtc && i.PurchaseOrder.OrderDate < exclusiveEndUtc
+                            && i.PurchaseOrder.Status != "Cancelled")
+                .GroupBy(i => i.PurchaseOrder.PharmacyId)
+                .Select(g => new
+                {
+                    PharmacyId = g.Key,
+                    Purchases = g.Sum(i => (i.ReceivedQuantity > 0 ? i.ReceivedQuantity : i.OrderedQuantity) * i.UnitCost)
+                })
+                .ToListAsync(ct);
         var purchasesByPharmacy = purchaseTotals.ToDictionary(x => x.PharmacyId);
 
-        var prescriptionCounts = await _db.Prescriptions.AsNoTracking()
-            .Where(pr => pharmacyIds.Contains(pr.PharmacyId)
-                         && pr.PrescriptionDate >= startUtc && pr.PrescriptionDate < exclusiveEndUtc)
-            .GroupBy(pr => pr.PharmacyId)
-            .Select(g => new { PharmacyId = g.Key, Count = g.Count() })
-            .ToListAsync(ct);
+        var prescriptionCounts = pharmacyIds.Count == 0
+            ? new()
+            : await _db.Prescriptions.AsNoTracking()
+                .Where(pr => pharmacyIds.Contains(pr.PharmacyId)
+                             && pr.PrescriptionDate >= startUtc && pr.PrescriptionDate < exclusiveEndUtc)
+                .GroupBy(pr => pr.PharmacyId)
+                .Select(g => new { PharmacyId = g.Key, Count = g.Count() })
+                .ToListAsync(ct);
         var prescriptionsByPharmacy = prescriptionCounts.ToDictionary(x => x.PharmacyId, x => x.Count);
 
-        var admins = await _db.Users.AsNoTracking()
-            .Where(u => u.PharmacyId != null
-                        && pharmacyIds.Contains(u.PharmacyId.Value)
-                        && u.Role == "PharmacyAdmin")
-            .OrderByDescending(u => u.IsActive)
-            .ThenBy(u => u.Id)
-            .Select(u => new { PharmacyId = u.PharmacyId!.Value, AdminId = u.Id, AdminName = u.Name ?? u.Email ?? "Admin" })
-            .ToListAsync(ct);
-        var adminByPharmacy = admins
-            .GroupBy(a => a.PharmacyId)
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var branchNames = await _db.Branches.AsNoTracking()
-            .Where(b => b.PharmacyId != null && pharmacyIds.Contains(b.PharmacyId.Value))
-            .OrderByDescending(b => b.IsActive)
-            .ThenBy(b => b.Id)
-            .Select(b => new { PharmacyId = b.PharmacyId!.Value, b.Name })
-            .ToListAsync(ct);
+        var branchNames = pharmacyIds.Count == 0
+            ? new()
+            : await _db.Branches.AsNoTracking()
+                .Where(b => b.PharmacyId != null && pharmacyIds.Contains(b.PharmacyId.Value))
+                .OrderByDescending(b => b.IsActive)
+                .ThenBy(b => b.Id)
+                .Select(b => new { PharmacyId = b.PharmacyId!.Value, b.Name })
+                .ToListAsync(ct);
         var branchByPharmacy = branchNames
             .GroupBy(b => b.PharmacyId)
             .ToDictionary(g => g.Key, g => g.First().Name);
 
         var maxRevenue = billTotals.Count > 0 ? billTotals.Max(x => x.Revenue) : 0m;
 
-        var rows = pharmacies.Select(p =>
+        var rows = assignments.Select(a =>
         {
-            billsByPharmacy.TryGetValue(p.PharmacyId, out var bill);
-            purchasesByPharmacy.TryGetValue(p.PharmacyId, out var purchase);
-            prescriptionsByPharmacy.TryGetValue(p.PharmacyId, out var rxCount);
-            adminByPharmacy.TryGetValue(p.PharmacyId, out var admin);
-            branchByPharmacy.TryGetValue(p.PharmacyId, out var primaryBranch);
+            billsByPharmacy.TryGetValue(a.PharmacyId, out var bill);
+            purchasesByPharmacy.TryGetValue(a.PharmacyId, out var purchase);
+            prescriptionsByPharmacy.TryGetValue(a.PharmacyId, out var rxCount);
+            branchByPharmacy.TryGetValue(a.PharmacyId, out var primaryBranch);
 
             var revenue = bill?.Revenue ?? 0m;
             var paidBillCount = bill?.PaidBillCount ?? 0;
-            double? performance = maxRevenue > 0m
+            var performance = maxRevenue > 0m
                 ? Math.Round((double)(revenue / maxRevenue * 100m), 1)
-                : null;
+                : 0d;
+            double? branchPerformance = maxRevenue > 0m ? performance : null;
             decimal? averagePaidBillValue = paidBillCount > 0
                 ? Math.Round(revenue / paidBillCount, 2)
                 : null;
-            var status = !p.IsActive
-                ? "Cancelled"
-                : (paidBillCount > 0 || (purchase?.Purchases ?? 0m) > 0m ? "Completed" : "Pending");
+            var status = paidBillCount > 0 || (purchase?.Purchases ?? 0m) > 0m
+                ? "Completed"
+                : "Pending";
             var lastDateLocal = bill?.LastBillDate is DateTime lastUtc
                 ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(lastUtc, DateTimeKind.Utc), tz).Date
                 : through;
 
             return new
             {
-                p.PharmacyId,
-                p.PharmacyName,
-                p.IsActive,
-                AdminId = admin?.AdminId,
-                AdminName = admin?.AdminName ?? "Unassigned",
-                BranchName = string.IsNullOrWhiteSpace(primaryBranch) ? p.PharmacyName : primaryBranch,
-                Purchases = purchase?.Purchases ?? 0m,
-                Sales = bill?.Sales ?? 0m,
-                Prescriptions = rxCount,
-                Gst = bill?.Gst ?? 0m,
-                Revenue = revenue,
-                TotalRevenue = revenue,
-                PaidBillCount = paidBillCount,
-                AveragePaidBillValue = averagePaidBillValue,
-                BranchPerformance = performance,
-                Status = status,
-                Date = lastDateLocal.ToString("yyyy-MM-dd")
+                adminId = a.AdminId,
+                adminName = a.AdminName,
+                pharmacyId = a.PharmacyId,
+                pharmacyName = a.PharmacyName,
+                isActive = a.IsActive,
+                branchName = string.IsNullOrWhiteSpace(primaryBranch) ? a.PharmacyName : primaryBranch,
+                sales = bill?.Sales ?? 0m,
+                purchases = purchase?.Purchases ?? 0m,
+                gst = bill?.Gst ?? 0m,
+                prescriptions = rxCount,
+                totalRevenue = revenue,
+                revenue,
+                paidBillCount,
+                averagePaidBillValue,
+                performance,
+                branchPerformance,
+                status,
+                date = lastDateLocal.ToString("yyyy-MM-dd")
             };
         }).ToList();
 
@@ -2476,18 +2741,20 @@ public class PharmacySuperAdminController : ControllerBase
             generatedAt = DateTime.UtcNow,
             timezone = PharmacyReportQueryHelper.DefaultTimeZoneId,
             currency = "INR",
-            scope = "pharmacy",
+            scope = "pharmacy_admin",
             revenueBasis = "Paid pharmacy bills by bill date in Asia/Kolkata (gross billed revenue including GST; refunds not netted)",
             summary = new
             {
-                totalRevenue = rows.Sum(x => x.Revenue),
-                totalSales = rows.Sum(x => x.Sales),
-                totalPurchases = rows.Sum(x => x.Purchases),
-                totalPrescriptions = rows.Sum(x => x.Prescriptions),
-                totalGst = rows.Sum(x => x.Gst),
-                totalPharmacies = rows.Count,
-                pharmaciesWithRevenue = rows.Count(x => x.PaidBillCount > 0)
+                totalAdmins = rows.Count,
+                totalPharmacies = rows.Select(x => x.pharmacyId).Distinct().Count(),
+                totalRevenue = rows.Sum(x => x.totalRevenue),
+                totalSales = rows.Sum(x => x.sales),
+                totalPurchases = rows.Sum(x => x.purchases),
+                totalPrescriptions = rows.Sum(x => x.prescriptions),
+                totalGst = rows.Sum(x => x.gst),
+                pharmaciesWithRevenue = rows.Count(x => x.paidBillCount > 0)
             },
+            data = rows,
             pharmacyRevenue = rows
         });
     }
@@ -2702,6 +2969,12 @@ public sealed class AssignPharmacyDto
 {
     public int PharmacyId { get; set; }
     public int BranchId { get; set; }
+}
+
+public sealed class AssignAdminRoleDto
+{
+    public int? RoleId { get; set; }
+    public string? RoleName { get; set; }
 }
 
 
