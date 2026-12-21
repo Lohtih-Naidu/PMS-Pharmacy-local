@@ -4,6 +4,7 @@ import { pharmacistNavigation } from './pharmacistNavigation'
 import { hasPharmacistPermission, readPharmacistPermissions } from '../../config/permissions'
 import { useNotificationCount } from '../../services/notificationManager'
 import PmsBrandLogo from '../../components/PmsBrandLogo'
+import { useBranding } from '../../components/useBranding'
 import '../Admin/AdminSidebar.css'
 import './PharmacistSidebar.css'
 
@@ -29,7 +30,9 @@ function getStoredAppName() {
 function PharmacistSidebar({ activeLabel, onNavigate }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const [appName, setAppName] = useState(getStoredAppName)
+  const branding = useBranding()
+  const [localAppName, setLocalAppName] = useState(getStoredAppName)
+  const appName = branding?.pharmacyName || branding?.appName || localAppName
   const [permissions, setPermissions] = useState(readPharmacistPermissions)
 
   function goTo(path) {
@@ -41,9 +44,9 @@ function PharmacistSidebar({ activeLabel, onNavigate }) {
     function handleSettings(e) {
       const updated = e.detail?.appName !== undefined ? e.detail.appName : (typeof e.detail === 'string' ? e.detail : '')
       if (typeof updated === 'string' && updated.trim()) {
-        setAppName(updated.trim())
+        setLocalAppName(updated.trim())
       } else {
-        setAppName(getStoredAppName())
+        setLocalAppName(getStoredAppName())
       }
     }
     window.addEventListener('pms:settings-updated', handleSettings)
