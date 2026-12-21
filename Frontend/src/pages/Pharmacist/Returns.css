@@ -11,8 +11,8 @@
 .pr-returns svg { width: 19px; height: 19px; flex-shrink: 0; }
 .pr-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .pr-tabs a { margin-left: auto; }
-.pr-returns .pr-primary, .pr-tabs button[aria-pressed="true"], .pr-tabs button.is-active { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))) !important; color: #ffffff !important; border-color: transparent !important; }
-.pr-returns .pr-primary:hover:not(:disabled), .pr-tabs button[aria-pressed="true"]:hover:not(:disabled), .pr-tabs button.is-active:hover:not(:disabled) { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))) !important; color: #ffffff !important; border-color: transparent !important; filter: brightness(0.92); }
+.pr-returns .pr-primary, .pr-returns .pr-tabs button[aria-pressed="true"], .pr-returns .pr-tabs button.is-active { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))); color: #ffffff; border-color: transparent; }
+.pr-returns .pr-primary:hover:not(:disabled), .pr-returns .pr-tabs button[aria-pressed="true"]:hover:not(:disabled), .pr-returns .pr-tabs button.is-active:hover:not(:disabled) { background: var(--pms-gradient, linear-gradient(120deg, var(--pms-accent, #b33f68), var(--pms-accent-strong, #76213e))); color: #ffffff; border-color: transparent; filter: brightness(0.92); }
 .pr-card { min-width: 0; padding: 20px; border-radius: 15px; border: 1px solid var(--pms-border, #dce4ec); background: var(--pms-surface, white); }
 .pr-card-heading { margin-bottom: 20px; }
 .pr-returns fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }

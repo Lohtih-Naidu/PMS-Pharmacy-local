@@ -303,7 +303,7 @@ for (const browserInfo of browsers) {
       assert.equal(await evaluate("document.querySelectorAll('.pms-logo-mark img').length"), 0)
 
       await cmd('Page.navigate', { url: `${baseUrl}/login` })
-      await waitFor("document.querySelector('.auth-brand-mark svg') && document.querySelector('.auth-logo svg')")
+      await waitFor("document.querySelector('.auth-brand-mark svg') && !document.querySelector('.auth-card .auth-logo')")
       assert.equal(await evaluate("document.querySelectorAll('.auth-logo img, .auth-brand-mark img').length"), 0)
 
       await cmd('Page.navigate', { url: `${baseUrl}/forgot-password` })

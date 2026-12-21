@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import './PmsLanding.css'
 import ThemeToggle from '../components/ThemeToggle'
 import PublicBrandLogo from '../components/PublicBrandLogo'
+import { useBranding } from '../components/useBranding'
 import { fetchSubscriptionPlans, getSubscriptionPlans, fetchSubscriptionPlansFromServer, calculateSavingsPercent } from '../services/subscriptionPlansService'
 
 const modules = [
@@ -29,8 +30,8 @@ const testimonials = [
   ['KR', 'Dr. Karthik Reddy', 'Sri Sai MedCare Hospital', '“A complete and reliable system for our hospital pharmacy. The role-based access and branch control work really well.”'],
 ]
 
-function Logo({ light = false }) {
-  return <PublicBrandLogo light={light} maxWidth={112} maxHeight={34} />
+function Logo({ light = false, showText = true, maxWidth = 112, maxHeight = 34 }) {
+  return <PublicBrandLogo light={light} showText={showText} maxWidth={maxWidth} maxHeight={maxHeight} />
 }
 
 function DashboardMockup({ compact = false }) {
@@ -41,6 +42,8 @@ function DashboardMockup({ compact = false }) {
 }
 
 function PmsLanding() {
+  const branding = useBranding()
+  const appName = branding?.appName || 'PMS'
   const [billingCycle, setBillingCycle] = useState('monthly')
   const [plans, setPlans] = useState(() => getSubscriptionPlans())
   const [loadingPlans, setLoadingPlans] = useState(false)
@@ -93,8 +96,8 @@ function PmsLanding() {
   return <main className="pms-landing">
     <section className="pms-hero" id="home">
       <div className="pms-hero-glow" />
-      <header className="pms-nav"><Logo /><nav><a href="#home">Home</a><a href="#features">Features</a><a href="#modules">Modules</a><a href="#roles">Roles</a><a href="#reports">Reports</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a></nav><div className="pms-nav-actions"><ThemeToggle /><Link className="pms-demo-link" to="/request-demo">Request Demo</Link><Link className="pms-login-link" to="/login">♙ Staff Login</Link></div></header>
-      <div className="pms-hero-content"><div className="pms-hero-copy"><span className="pms-eyebrow">⌁ Connected pharmacy operations</span><h1>Smarter Pharmacy Management for <em>Hospitals, Branches, and Billing</em></h1><p>Manage inventory, dispensing, prescriptions, billing, branches, reports, and role-based access from one platform.</p><div className="pms-actions"><Link className="pms-primary" to="/plan-inquiry?type=start">Get Started →</Link></div><div className="pms-trust"><span>✦ Secure</span><span>⌁ Scalable</span><span>▱ Multi-Branch</span><span>♙ Role-Based Access</span></div></div><div className="pms-hero-visual"><div className="pms-capsule pms-capsule--one" /><div className="pms-capsule pms-capsule--two" /><div className="pms-shield">+</div><DashboardMockup /><div className="pms-phone"><b>✚ PMS</b><strong>Today’s Queue</strong><span>▤ Prescriptions</span><span>↗ Dispense</span><span>▣ Inventory</span><span>₹ Billing</span></div><div className="pms-bottle"><b>+</b><small>MEDICINE</small></div><div className="pms-blister"><i /><i /><i /><i /><i /><i /></div></div></div>
+      <header className="pms-nav"><Logo showText={false} maxWidth={150} maxHeight={42} /><nav><a href="#home">Home</a><a href="#features">Features</a><a href="#modules">Modules</a><a href="#roles">Roles</a><a href="#reports">Reports</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a></nav><div className="pms-nav-actions"><ThemeToggle /><Link className="pms-demo-link" to="/request-demo">Request Demo</Link><Link className="pms-login-link" to="/login">♙ Staff Login</Link></div></header>
+      <div className="pms-hero-content"><div className="pms-hero-copy"><div className="pms-hero-brand"><strong>{appName}</strong><span>Pharmacy Management System</span></div><span className="pms-eyebrow">⌁ Connected pharmacy operations</span><h1>Smarter Pharmacy Management for <em>Hospitals, Branches, and Billing</em></h1><p>Manage inventory, dispensing, prescriptions, billing, branches, reports, and role-based access from one platform.</p><div className="pms-actions"><Link className="pms-primary" to="/plan-inquiry?type=start">Get Started →</Link></div><div className="pms-trust"><span>✦ Secure</span><span>⌁ Scalable</span><span>▱ Multi-Branch</span><span>♙ Role-Based Access</span></div></div><div className="pms-hero-visual"><div className="pms-capsule pms-capsule--one" /><div className="pms-capsule pms-capsule--two" /><div className="pms-shield">+</div><DashboardMockup /><div className="pms-phone"><b>✚ PMS</b><strong>Today’s Queue</strong><span>▤ Prescriptions</span><span>↗ Dispense</span><span>▣ Inventory</span><span>₹ Billing</span></div><div className="pms-bottle"><b>+</b><small>MEDICINE</small></div><div className="pms-blister"><i /><i /><i /><i /><i /><i /></div></div></div>
       <div className="pms-stats"><span><b>▣</b><strong>8+</strong><small>Branches Managed</small></span><span><b>▧</b><strong>1,20,000+</strong><small>Prescriptions Processed</small></span><span><b>⚠</b><strong>320+</strong><small>Low-Stock Alerts</small></span><span><b>◎</b><strong>99.8%</strong><small>Billing Accuracy</small></span></div>
     </section>
 
