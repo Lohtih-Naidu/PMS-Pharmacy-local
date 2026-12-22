@@ -1994,16 +1994,8 @@ export async function listMedicines(params = {}, options = {}) {
     return combined
   }
 
-  // Fallback ONLY when backend could not be reached (offline mode) and throwOnError was not set
-  if (options.throwOnError) {
-    throw new Error('Unable to retrieve medicines from the server.')
-  }
-  const localItems = readLocalMedicines()
-  const deletedIds = readDeletedMedicineIds().map(d => String(d).trim().toLowerCase())
-  return localItems.filter(item => {
-    const id = String(item?.id ?? item?.Id ?? item?._id ?? '').trim().toLowerCase()
-    return !id || !deletedIds.includes(id)
-  }).map(normalizeMedicineRecord)
+  // Never serve stale localStorage medicines when backend is unavailable.
+  throw new Error('Unable to retrieve medicines from the server.')
 }
 
 export async function createMedicine(payload) {
@@ -2426,6 +2418,23 @@ export function addInventoryStock(payload) {
   return request('inventory/add-stock', {
     method: 'POST',
     body: JSON.stringify(apiPayload(payload)),
+  })
+}
+
+export function getPharmacyMedicineStock(medicineId, branchId = null, options = {}) {
+  const query = new URLSearchParams()
+  if (branchId) query.set('branchId', branchId)
+  return request(`pharmacy/inventory/${encodeURIComponent(medicineId)}/stock${query.toString() ? `?${query}` : ''}`, {
+    cache: 'no-store',
+    ...options,
+  })
+}
+
+export function quickAddPharmacyStock(payload, options = {}) {
+  return request('pharmacy/inventory/add-stock', {
+    method: 'POST',
+    body: JSON.stringify(apiPayload(payload)),
+    ...options,
   })
 }
 
@@ -4060,9 +4069,7 @@ export async function updatePharmacySettings(payload, options = {}) {
     }
     return response
   } catch (err) {
-    if (strictBackend) throw err
-    console.warn('Backend updatePharmacySettings unavailable, persisted locally:', err.message)
-    return { success: true, settings: fullPayload }
+    throw err
   }
 }
 

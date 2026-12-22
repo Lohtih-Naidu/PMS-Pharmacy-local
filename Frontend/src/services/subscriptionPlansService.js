@@ -9,73 +9,7 @@ import {
   deleteSuperAdminSubscriptionPlan,
 } from '../config/api.js'
 
-export const DEFAULT_SUBSCRIPTION_PLANS = [
-  {
-    id: 'starter',
-    name: 'Starter Pharmacy',
-    tagline: 'Ideal for independent chemists, standalone clinics & retail pharmacies.',
-    monthlyPrice: 1499,
-    yearlyPrice: 1199,
-    popular: false,
-    badge: '',
-    features: [
-      '1 Pharmacy Branch / Location',
-      'Up to 3 Staff Accounts (Pharmacist)',
-      'Real-time Medicine Inventory Tracking',
-      'Fast POS Billing & Tax Invoices (GST)',
-      'Expiry Date & Low-Stock Alerts',
-      'Standard Daily Sales & Stock Reports',
-      'Email & WhatsApp Support',
-    ],
-    ctaText: 'Start 14-Day Free Trial',
-    ctaLink: '/login',
-    active: true,
-  },
-  {
-    id: 'pro',
-    name: 'Professional Chain',
-    tagline: 'Best for growing multi-branch pharmacy chains and polyclinics.',
-    monthlyPrice: 3999,
-    yearlyPrice: 3199,
-    popular: true,
-    badge: '★ Most Popular',
-    features: [
-      'Up to 5 Pharmacy Branches',
-      'Unlimited Staff & Pharmacist Accounts',
-      'Prescription Queue & Rapid Dispensing',
-      'Inter-Branch Stock Transfers & Approvals',
-      'Medicine Returns, Cancellations & Refunds',
-      'Split Payments (Cash, UPI & Card)',
-      'Advanced Profit, Sales & Audit Analytics',
-      'Priority 24/7 Phone & Technical Support',
-    ],
-    ctaText: 'Get Started with Pro',
-    ctaLink: '/login',
-    active: true,
-  },
-  {
-    id: 'enterprise',
-    name: 'Hospital Network',
-    tagline: 'Tailored for large hospital networks, institutional pharmacies & chains.',
-    monthlyPrice: 8999,
-    yearlyPrice: 7199,
-    popular: false,
-    badge: 'Enterprise',
-    features: [
-      'Unlimited Branches & Central Warehouses',
-      'Granular Role-Based Access Controls',
-      'Supplier Purchase Orders & Batch Quarantine',
-      'Automated Stock Reordering Logic',
-      'Complete Audit Logs & Activity Trails',
-      'Custom HMIS / EHR API Integrations',
-      'Dedicated Account Manager & 99.9% SLA',
-      'On-site Staff Training & Data Migration',
-    ],
-    ctaText: 'Contact Enterprise',
-    ctaLink: '#contact',
-    active: true,
-  },
-]
+export const DEFAULT_SUBSCRIPTION_PLANS = []
 
 export const STORAGE_KEY = 'pms_subscription_plans_v2'
 export const EVENT_KEY = 'pms:subscription-plans-updated'
@@ -107,70 +41,12 @@ export function formatRupees(amount) {
   }).format(Number(amount))
 }
 
-export function getFallbackCopy(code = '', name = '') {
-  const key = `${code} ${name}`.toLowerCase()
-  if (key.includes('starter')) {
-    return {
-      tagline: 'Ideal for independent chemists, standalone clinics & retail pharmacies.',
-      badge: '',
-      popular: false,
-      features: [
-        '1 Pharmacy Branch / Location',
-        'Up to 3 Staff Accounts (Pharmacist)',
-        'Real-time Medicine Inventory Tracking',
-        'Fast POS Billing & Tax Invoices (GST)',
-        'Expiry Date & Low-Stock Alerts',
-        'Standard Daily Sales & Stock Reports',
-        'Email & WhatsApp Support',
-      ],
-    }
-  }
-  if (key.includes('pro')) {
-    return {
-      tagline: 'Best for growing multi-branch pharmacy chains and polyclinics.',
-      badge: '★ Most Popular',
-      popular: true,
-      features: [
-        'Up to 5 Pharmacy Branches',
-        'Unlimited Staff & Pharmacist Accounts',
-        'Prescription Queue & Rapid Dispensing',
-        'Inter-Branch Stock Transfers & Approvals',
-        'Medicine Returns, Cancellations & Refunds',
-        'Split Payments (Cash, UPI & Card)',
-        'Advanced Profit, Sales & Audit Analytics',
-        'Priority 24/7 Phone & Technical Support',
-      ],
-    }
-  }
-  if (key.includes('enterprise') || key.includes('hospital')) {
-    return {
-      tagline: 'Tailored for large hospital networks, institutional pharmacies & chains.',
-      badge: 'Enterprise',
-      popular: false,
-      features: [
-        'Unlimited Branches & Central Warehouses',
-        'Granular Role-Based Access Controls',
-        'Supplier Purchase Orders & Batch Quarantine',
-        'Automated Stock Reordering Logic',
-        'Complete Audit Logs & Activity Trails',
-        'Custom HMIS / EHR API Integrations',
-        'Dedicated Account Manager & 99.9% SLA',
-        'On-site Staff Training & Data Migration',
-      ],
-    }
-  }
-
+export function getFallbackCopy() {
   return {
-    tagline: 'Comprehensive pharmacy management plan tailored to your business needs.',
+    tagline: '',
     badge: '',
     popular: false,
-    features: [
-      'Multi-branch inventory and stock management',
-      'Real-time POS and prescription dispensing',
-      'Tax-compliant invoices and financial reports',
-      'Role-based staff and pharmacist permissions',
-      'Customer and supplier ledger records',
-    ],
+    features: [],
   }
 }
 
@@ -264,15 +140,8 @@ export async function fetchSubscriptionPlans(options = {}) {
 }
 
 export async function fetchSubscriptionPlansFromServer() {
-  try {
-    const plans = await fetchSubscriptionPlans()
-    if (Array.isArray(plans) && plans.length > 0) {
-      return plans
-    }
-  } catch (err) {
-    console.warn('Could not fetch plans from server, using local/cached plans:', err?.message || err)
-  }
-  return getSubscriptionPlans()
+  const plans = await fetchSubscriptionPlans()
+  return Array.isArray(plans) ? plans : []
 }
 
 // 2. Super Admin: List all plans, including hidden
@@ -370,45 +239,6 @@ export async function toggleSuperAdminPlanPublish(id, options = {}) {
 }
 
 export function getSubscriptionPlans() {
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return []
-  try {
-    try {
-      const oldStorage = localStorage.getItem('pms_subscription_plans')
-      if (oldStorage) {
-        localStorage.removeItem('pms_subscription_plans')
-      }
-    } catch {}
-
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((item, index) => {
-          const fallback = DEFAULT_SUBSCRIPTION_PLANS[index] || {}
-          const rawFeatures = Array.isArray(item.features) ? item.features.filter(Boolean) : (fallback.features || [])
-          const features = rawFeatures.map(cleanFeatureText)
-          return {
-            id: item.id || `plan-${Date.now()}-${index}`,
-            serverId: item.serverId,
-            name: item.name || fallback.name || 'Custom Plan',
-            tagline: item.tagline ?? fallback.tagline ?? '',
-            monthlyPrice: Number(item.monthlyPrice) >= 0 ? Number(item.monthlyPrice) : (fallback.monthlyPrice || 0),
-            yearlyPrice: Number(item.yearlyPrice) >= 0 ? Number(item.yearlyPrice) : (fallback.yearlyPrice || 0),
-            popular: Boolean(item.popular),
-            badge: item.badge !== undefined ? item.badge : (fallback.badge || ''),
-            features,
-            ctaText: item.ctaText || fallback.ctaText || 'Get Started',
-            ctaLink: item.ctaLink || fallback.ctaLink || '/login',
-            active: item.active !== false && item.active !== 'false',
-            branchLimit: item.branchLimit,
-            pharmacistLimit: item.pharmacistLimit,
-          }
-        })
-      }
-    }
-  } catch (err) {
-    console.error('Failed to read subscription plans from localStorage', err)
-  }
   return []
 }
 

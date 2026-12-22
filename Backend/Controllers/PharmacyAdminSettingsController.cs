@@ -18,17 +18,20 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
     private readonly PharmacyPermissionChecker _permissionChecker;
     private readonly IWebHostEnvironment _environment;
     private readonly IPharmacyRealtimeNotifier? _realtime;
+    private readonly ILogger<PharmacyAdminSettingsController>? _logger;
 
     public PharmacyAdminSettingsController(
         AppDbContext db,
         PharmacyPermissionChecker permissionChecker,
         IWebHostEnvironment environment,
-        IPharmacyRealtimeNotifier? realtime = null)
+        IPharmacyRealtimeNotifier? realtime = null,
+        ILogger<PharmacyAdminSettingsController>? logger = null)
     {
         _db = db;
         _permissionChecker = permissionChecker;
         _environment = environment;
         _realtime = realtime;
+        _logger = logger;
     }
 
     private async Task<IActionResult?> CheckSettingsPermission(string action, string module = "Settings")
@@ -152,6 +155,8 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
                 OrderTransferWarningsEnabled = setting?.OrderTransferWarningsEnabled ?? true,
                 PharmacyId = pharmacy.Id,
                 OperationMode = "Standalone",
+                RowVersion = setting?.RowVersion?.ToString("O"),
+                LastUpdatedAt = setting?.UpdatedAt,
                 billTemplate = DescribeBillTemplate(setting)
                 // Only standalone pharmacy settings are returned.
             }
@@ -191,9 +196,23 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
             {
                 PharmacyId = PharmacyId,
                 BranchId = BranchId,
-
             };
             _db.PharmacyBranchSettings.Add(setting);
+        }
+        else if (!string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            var currentVersion = setting.RowVersion?.ToString("O");
+            if (!string.Equals(dto.RowVersion.Trim(), currentVersion, StringComparison.Ordinal))
+            {
+                _logger?.LogWarning(
+                    "Settings concurrency conflict UserId={UserId} PharmacyId={PharmacyId} BranchId={BranchId} RequestId={RequestId} FailedAt={FailedAt}",
+                    UserId, PharmacyId, BranchId, HttpContext.TraceIdentifier, DateTime.UtcNow);
+                return Conflict(new
+                {
+                    code = "SETTINGS_CONCURRENCY_CONFLICT",
+                    message = "System settings were modified by another request. Reload the latest settings and try again."
+                });
+            }
         }
 
         // Pharmacy settings are managed by the assigned Pharmacy Admin.
@@ -206,7 +225,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
                 return BadRequest(new { Success = false, Message = "PharmacyName is required in standalone mode." });
 
             pharmacy.Name = dto.PharmacyName.Trim();
-            pharmacy.UpdatedAt = DateTime.UtcNow;
+            pharmacy.UpdatedAt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
             setting.PharmacyName = pharmacy.Name;
         }
         setting.LicenseNumber = dto.LicenseNumber?.Trim();
@@ -238,7 +257,21 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
         setting.UpdatedAt = DateTime.UtcNow;
         setting.UpdatedByUserId = UserId;
 
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger?.LogWarning(ex,
+                "Settings concurrency exception UserId={UserId} PharmacyId={PharmacyId} BranchId={BranchId} RequestId={RequestId} FailedAt={FailedAt}",
+                UserId, PharmacyId, BranchId, HttpContext.TraceIdentifier, DateTime.UtcNow);
+            return Conflict(new
+            {
+                code = "SETTINGS_CONCURRENCY_CONFLICT",
+                message = "System settings were modified by another request. Reload the latest settings and try again."
+            });
+        }
 
         if (_realtime != null)
             try { await _realtime.PublishBrandingUpdatedAsync(PharmacyId, "pharmacy", pharmacy.Name, ct); } catch { }
@@ -247,6 +280,8 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
         {
             Success = true,
             Message = "Pharmacy settings saved successfully.",
+            RowVersion = setting.RowVersion?.ToString("O"),
+            LastUpdatedAt = setting.UpdatedAt,
             billTemplate = DescribeBillTemplate(setting)
         });
     }
@@ -330,7 +365,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
         if (pharmacy == null)
             return NotFound(new { Success = false, Message = "Pharmacy not found." });
 
-        var now = DateTime.UtcNow;
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
         var safeFileName = Path.GetFileName(file.FileName ?? "pharmacy-logo");
         if (safeFileName.Length > 255) safeFileName = safeFileName[..255];
 
@@ -370,7 +405,7 @@ public sealed class PharmacyAdminSettingsController : PharmacyApiControllerBase
             pharmacy.LogoContentType = null;
             pharmacy.LogoFileName = null;
             pharmacy.LogoUpdatedAt = null;
-            pharmacy.UpdatedAt = DateTime.UtcNow;
+            pharmacy.UpdatedAt = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, PharmacyReportQueryHelper.ResolveTimeZone());
             await _db.SaveChangesAsync(ct);
 
             if (_realtime != null)
