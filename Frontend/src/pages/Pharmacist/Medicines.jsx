@@ -519,7 +519,7 @@ export default function PharmacistMedicines() {
         </button>
       }
     >
-      <div className="med-layout-container" style={{ margin: 0, gap: '10px' }}>
+      <div className="med-layout-container pharmacist-medicines-layout" style={{ margin: 0, gap: '10px' }}>
         {/* Summary Stat Cards */}
         <div
           className="med-summary-grid"
@@ -533,44 +533,6 @@ export default function PharmacistMedicines() {
             marginBottom: 0
           }}
         >
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expiring-soon' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expiring-soon' ? 'all' : 'expiry:expiring-soon')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fff7ed', color: '#ea580c' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <circle cx="12" cy="12" r="10"/>
-                <polyline points="12 6 12 12 16 14"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expiring Soon</label>
-              <span style={{ color: '#ea580c' }}>{metrics.expiringSoonCount}</span>
-            </div>
-          </div>
-
-          <div
-            className={`med-summary-card is-clickable ${statusFilter === 'expiry:expired' ? 'is-selected' : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => { setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter((prev) => (prev === 'expiry:expired' ? 'all' : 'expiry:expired')); setCurrentPage(1) } }}
-          >
-            <div className="med-summary-icon-container" style={{ background: '#fef2f2', color: '#dc2626' }}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <rect x="3" y="4" width="18" height="18" rx="2"/>
-                <path d="M16 2v4M8 2v4M3 10h18M14 14l-4 4m0-4 4 4"/>
-              </svg>
-            </div>
-            <div className="med-summary-info">
-              <label>Expired Medicines</label>
-              <span style={{ color: '#dc2626' }}>{metrics.expiredCount}</span>
-            </div>
-          </div>
-
           <div className="med-summary-card">
             <div className="med-summary-icon-container" style={{ background: '#ecfdf5', color: '#059669' }}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">

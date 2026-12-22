@@ -309,7 +309,6 @@ public class PharmacyService : IPharmacyService
                     prescription.Medicines.All(x => x.Status == "Dispensed")
                         ? Prescription.StatusDispensed
                         : Prescription.StatusPartiallyDispensed;
-                prescription.UpdatedAt = DateTime.UtcNow;
 
                 if (normalizedKey != null)
                 {
