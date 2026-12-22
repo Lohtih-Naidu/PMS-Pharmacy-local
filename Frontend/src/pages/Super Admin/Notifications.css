@@ -122,7 +122,7 @@
   .notifications-heading-actions { justify-content: flex-start; }
 }
 
-.subscription-payment-records { margin: 24px 0; padding: 20px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 14px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); min-width: 0; }
+.subscription-payment-records { box-sizing: border-box; width: calc(100% - 32px); margin: 24px 16px; padding: 20px; border: 1px solid var(--pms-border, #c5ebe7); border-radius: 14px; background: var(--pms-surface, #fff); color: var(--pms-text, #123a4c); min-width: 0; }
 .subscription-payment-records header, .subscription-payment-records nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .subscription-payment-records h2, .subscription-payment-records h3 { margin: 0 0 8px; }
 .subscription-payment-records p { color: var(--pms-muted, #5e7983); line-height: 1.5; }
