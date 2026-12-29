@@ -52,6 +52,7 @@ public sealed class ExpiryAlertsController : PharmacyApiControllerBase
 
         var query = _db.MedicineBatches.AsNoTracking()
             .Where(b => b.Inventory.PharmacyId == PharmacyId &&
+                        _db.Branches.Any(br => br.Id == b.Inventory.BranchId && br.PharmacyId == PharmacyId && br.IsActive) &&
                         (!scope.InternalBranchId.HasValue || b.Inventory.BranchId == scope.InternalBranchId.Value) &&
                         b.RemainingQuantity > 0 &&
                         b.ExpiryDate <= horizonDateTime)
@@ -172,6 +173,7 @@ public sealed class ExpiryAlertsController : PharmacyApiControllerBase
 
         var batches = await _db.MedicineBatches.AsNoTracking()
             .Where(b => b.Inventory.PharmacyId == PharmacyId &&
+                        _db.Branches.Any(br => br.Id == b.Inventory.BranchId && br.PharmacyId == PharmacyId && br.IsActive) &&
                         (!scope.InternalBranchId.HasValue || b.Inventory.BranchId == scope.InternalBranchId.Value) &&
                         b.RemainingQuantity > 0)
             .Select(b => new
@@ -210,6 +212,7 @@ public sealed class ExpiryAlertsController : PharmacyApiControllerBase
 
         return Ok(new
         {
+            totalExpiryAlerts = expiredCount + expiring30DaysCount,
             expiredBatches = expiredCount,
             expiringTodayBatches = expiringTodayCount,
             expiringWithin7Days = expiring7DaysCount,
