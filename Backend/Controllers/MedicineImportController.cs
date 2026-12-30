@@ -56,15 +56,18 @@ public class MedicineImportController : ControllerBase
     private readonly IMedicineImportService _service;
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly ILogger<MedicineImportController>? _logger;
 
     public MedicineImportController(
         IMedicineImportService service,
         PharmacyPermissionChecker permissionChecker,
-        AppDbContext db)
+        AppDbContext db,
+        ILogger<MedicineImportController>? logger = null)
     {
         _service = service;
         _db = db;
         _permissionChecker = permissionChecker;
+        _logger = logger;
     }
 
     private int UserId =>
@@ -260,9 +263,7 @@ public class MedicineImportController : ControllerBase
     [RequestSizeLimit(MaximumUploadSize)]
     [RequestFormLimits(
         MultipartBodyLengthLimit = MaximumUploadSize)]
-    // Internal processing only; not a public API endpoint.
-    [NonAction]
-    private async Task<IActionResult> Validate(
+    public async Task<IActionResult> Validate(
         [FromForm] MedicineImportUploadDto request)
     {
         var permissionError =
@@ -420,6 +421,9 @@ public class MedicineImportController : ControllerBase
             });
         }
 
+        if (request.PharmacyId.HasValue && request.PharmacyId.Value != pharmacyId)
+            return StatusCode(403, new { Success = false, Message = "You cannot import medicines for another pharmacy." });
+
         // Resolve pharmacy-visible BranchId to internal FK, never trust a raw branch ID.
         if (User.IsInRole("PharmacyAdmin"))
         {
@@ -522,19 +526,58 @@ public class MedicineImportController : ControllerBase
     {
         if (!User.IsInRole("PharmacyAdmin"))
             return StatusCode(403, new { Success = false, Message = "Only Pharmacy Admin can upload medicine files." });
-        // Reuse all existing file, permission, JWT and branch authorization checks.
+
+        _logger?.LogInformation("Medicine import started. File={FileName}, RequestedBranchId={BranchId}", request.File?.FileName, request.BranchId);
+        await TryWriteImportAuditAsync("Import Started", $"Started bulk medicine upload ({request.File?.FileName ?? "unknown"}).", null);
+
         var validation = await Validate(request);
         if (validation is not OkObjectResult ok || ok.Value == null)
+        {
+            _logger?.LogWarning("Medicine import validation failed and rolled back before commit. File={FileName}", request.File?.FileName);
+            await TryWriteImportAuditAsync("Import Failed", "Upload validation failed before staging.", null);
             return validation;
+        }
 
         using var json = System.Text.Json.JsonDocument.Parse(
             System.Text.Json.JsonSerializer.Serialize(ok.Value));
         var data = json.RootElement.GetProperty("Data");
         var importId = data.GetProperty("ImportId").GetInt32();
+        var totalRows = data.TryGetProperty("TotalRows", out var tr) ? tr.GetInt32() : 0;
         var validRows = data.GetProperty("ValidRows").GetInt32();
         var invalidRows = data.GetProperty("InvalidRows").GetInt32();
+        if (totalRows == 0) totalRows = validRows + invalidRows;
+
+        var pharmacyId = int.TryParse(User.FindFirstValue("PharmacyId") ?? User.FindFirstValue("pharmacyId"), out var pid) ? pid : 0;
+        var resolvedBranchId = request.BranchId ?? 0;
+        _logger?.LogInformation("Medicine import rows parsed. ImportId={ImportId}, PharmacyId={PharmacyId}, BranchId={BranchId}, TotalRows={TotalRows}, ValidRows={ValidRows}, InvalidRows={InvalidRows}",
+            importId, pharmacyId, resolvedBranchId, totalRows, validRows, invalidRows);
+
+        var errors = await GetRowErrorsAsync(importId);
+
         if (invalidRows > 0 || validRows == 0)
-            return BadRequest(new { Success = false, Message = "File validation failed. No medicines, inventory, stock or suppliers were imported. Correct the invalid rows and upload again.", ImportId = importId, ValidRows = validRows, InvalidRows = invalidRows });
+        {
+            _logger?.LogWarning("Medicine import aborted (no rows committed). ImportId={ImportId}, PharmacyId={PharmacyId}, BranchId={BranchId}, InvalidRows={InvalidRows}",
+                importId, pharmacyId, resolvedBranchId, invalidRows);
+            await TryWriteImportAuditAsync("Import Failed", $"Import {importId} failed validation (valid={validRows}, invalid={invalidRows}).", importId);
+            return BadRequest(new
+            {
+                Success = false,
+                Message = "File validation failed. No medicines, inventory, stock or suppliers were imported. Correct the invalid rows and upload again.",
+                ImportId = importId,
+                PharmacyId = pharmacyId,
+                BranchId = resolvedBranchId,
+                TotalRows = totalRows,
+                SuccessfulRows = 0,
+                FailedRows = invalidRows,
+                SavedMedicineCount = 0,
+                ValidRows = validRows,
+                InvalidRows = invalidRows,
+                Errors = errors
+            });
+        }
+
+        var normalizedMode = (request.Mode ?? string.Empty).Trim().Replace(" ", "", StringComparison.OrdinalIgnoreCase);
+        var isUpdateMode = normalizedMode.Equals("UpdateExistingStock", StringComparison.OrdinalIgnoreCase);
 
         var options = new CommitMedicineImportDto
         {
@@ -542,21 +585,222 @@ public class MedicineImportController : ControllerBase
             ImportSuppliers = true,
             ImportStock = true,
             SkipInvalidRows = false,
-            DuplicateBatchAction = "Skip"
+            DuplicateBatchAction = isUpdateMode ? "AddQuantity" : "Skip"
         };
         var result = await Commit(importId, options);
         if (result is not OkObjectResult committed)
+        {
+            _logger?.LogError("Medicine import transaction rolled back. ImportId={ImportId}, PharmacyId={PharmacyId}, BranchId={BranchId}",
+                importId, pharmacyId, resolvedBranchId);
+            await TryWriteImportAuditAsync("Import Failed", $"Import {importId} failed during commit.", importId);
             return result;
+        }
+
+        _logger?.LogInformation("Medicine import transaction committed. ImportId={ImportId}, PharmacyId={PharmacyId}, BranchId={BranchId}, CommittedRows={CommittedRows}",
+            importId, pharmacyId, resolvedBranchId, validRows);
+        await TryWriteImportAuditAsync("Import Completed", $"Import {importId} completed (total={totalRows}, successful={validRows}).", importId);
 
         return Ok(new
         {
             Success = true,
             Message = "Medicines, batches, stock, inventory and suppliers imported successfully for the selected branch.",
             ImportId = importId,
+            PharmacyId = pharmacyId,
+            BranchId = resolvedBranchId,
+            TotalRows = totalRows,
+            SuccessfulRows = validRows,
+            FailedRows = invalidRows,
+            SavedMedicineCount = validRows,
             ValidRows = validRows,
             InvalidRows = invalidRows,
+            Errors = errors,
             Data = committed.Value
         });
+    }
+
+    private async Task<List<object>> GetRowErrorsAsync(int publicImportId)
+    {
+        var pharmacyId = int.TryParse(User.FindFirstValue("PharmacyId") ?? User.FindFirstValue("pharmacyId"), out var pid) ? pid : 0;
+        var internalId = await _db.PharmacyMedicineImportIdentities.AsNoTracking()
+            .Where(x => x.PharmacyId == pharmacyId && x.ImportId == publicImportId)
+            .Select(x => (int?)x.ExistingImportId)
+            .FirstOrDefaultAsync() ?? publicImportId;
+
+        var invalidRows = await _db.MedicineImportRows.AsNoTracking()
+            .Where(r => r.MedicineImportId == internalId && r.Status == "Invalid")
+            .OrderBy(r => r.RowNumber)
+            .Take(200)
+            .Select(r => new { r.RowNumber, r.ErrorMessage })
+            .ToListAsync();
+
+        return invalidRows.Select(r => (object)new
+        {
+            rowNumber = r.RowNumber,
+            fieldName = "Row",
+            validationMessage = r.ErrorMessage ?? "Invalid row"
+        }).ToList();
+    }
+
+    [HttpGet("history")]
+    public async Task<IActionResult> History([FromQuery] int page = 1, [FromQuery] int pageSize = 20)
+    {
+        var permissionError = await CheckMedicinePermission("View");
+        if (permissionError != null) return permissionError;
+
+        if (!TryGetRequiredClaims(out var pharmacyId, out _, out _, out var claimError))
+            return Unauthorized(new { Success = false, Message = claimError });
+
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _db.MedicineImports.AsNoTracking()
+            .Where(x => x.PharmacyId == pharmacyId);
+
+        var total = await query.CountAsync();
+        var raw = await query.OrderByDescending(x => x.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(x => new
+            {
+                x.Id,
+                x.BranchId,
+                x.FileName,
+                x.Status,
+                x.TotalRows,
+                x.ValidRows,
+                x.InvalidRows,
+                x.CreatedAt,
+                x.CompletedAt
+            })
+            .ToListAsync();
+
+        var importIds = raw.Select(x => x.Id).ToList();
+        var publicImports = await _db.PharmacyMedicineImportIdentities.AsNoTracking()
+            .Where(x => x.PharmacyId == pharmacyId && importIds.Contains(x.ExistingImportId))
+            .ToDictionaryAsync(x => x.ExistingImportId, x => x.ImportId);
+        var publicBranches = await _db.PharmacyBranchIdentities.AsNoTracking()
+            .Where(x => x.PharmacyId == pharmacyId)
+            .ToDictionaryAsync(x => x.ExistingBranchId, x => x.BranchId);
+
+        var items = raw.Select(x => new
+        {
+            ImportId = publicImports.GetValueOrDefault(x.Id, x.Id),
+            BranchId = publicBranches.GetValueOrDefault(x.BranchId, x.BranchId),
+            x.FileName,
+            x.Status,
+            x.TotalRows,
+            SuccessfulRows = x.ValidRows,
+            FailedRows = x.InvalidRows,
+            x.CreatedAt,
+            x.CompletedAt
+        }).ToList();
+
+        return Ok(new { Success = true, Total = total, Page = page, PageSize = pageSize, Items = items });
+    }
+
+    [HttpPost("/api/admin/medicines/import")]
+    [Authorize(Roles = "PharmacyAdmin")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaximumUploadSize)]
+    [RequestFormLimits(MultipartBodyLengthLimit = MaximumUploadSize)]
+    public async Task<IActionResult> AdminImport([FromForm] MedicineImportUploadDto request)
+    {
+        if (!request.BranchId.HasValue || request.BranchId.Value <= 0)
+            return BadRequest(new { Success = false, Message = "BranchId is required for bulk medicine import." });
+
+        var validation = await Validate(request);
+        if (validation is not OkObjectResult ok || ok.Value == null)
+        {
+            await TryWriteImportAuditAsync("Bulk Medicine Import Failed", "Validation rejected upload before staging.", null);
+            return validation;
+        }
+
+        using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(ok.Value));
+        var data = json.RootElement.GetProperty("Data");
+        var importId = data.GetProperty("ImportId").GetInt32();
+        var validRows = data.GetProperty("ValidRows").GetInt32();
+        var invalidRows = data.GetProperty("InvalidRows").GetInt32();
+
+        var normalizedMode = (request.Mode ?? string.Empty).Trim().Replace(" ", "", StringComparison.OrdinalIgnoreCase);
+        var isUpdateMode = normalizedMode.Equals("UpdateExistingStock", StringComparison.OrdinalIgnoreCase);
+
+        if (validRows == 0)
+        {
+            await TryWriteImportAuditAsync("Bulk Medicine Import Failed", $"Import {importId}: 0 valid rows, {invalidRows} invalid rows.", importId);
+            return BadRequest(new
+            {
+                Success = false,
+                Message = "File validation failed. No valid rows found.",
+                ImportId = importId,
+                JobId = importId,
+                ValidRows = validRows,
+                InvalidRows = invalidRows,
+                ErrorReportUrl = $"/api/admin/medicines/import/{importId}/errors"
+            });
+        }
+
+        var options = new CommitMedicineImportDto
+        {
+            UpdateExistingMedicines = isUpdateMode,
+            ImportSuppliers = true,
+            ImportStock = true,
+            SkipInvalidRows = true,
+            DuplicateBatchAction = isUpdateMode ? "AddQuantity" : "Skip"
+        };
+
+        var result = await Commit(importId, options);
+        if (result is not OkObjectResult committed)
+        {
+            await TryWriteImportAuditAsync("Bulk Medicine Import Failed", $"Import {importId} failed during commit.", importId);
+            return result;
+        }
+
+        await TryWriteImportAuditAsync(
+            "Bulk Medicine Import",
+            $"Import {importId} completed in {(isUpdateMode ? "UpdateExistingStock" : "AddMissingMedicines")} mode (valid={validRows}, invalid={invalidRows}).",
+            importId);
+
+        return Ok(new
+        {
+            Success = true,
+            Message = invalidRows > 0
+                ? "Bulk import partially completed. Download the error report for invalid rows."
+                : "Bulk medicine import completed successfully for the selected branch.",
+            ImportId = importId,
+            JobId = importId,
+            Mode = isUpdateMode ? "UpdateExistingStock" : "AddMissingMedicines",
+            ValidRows = validRows,
+            InvalidRows = invalidRows,
+            ErrorReportUrl = invalidRows > 0 ? $"/api/admin/medicines/import/{importId}/errors" : null,
+            Data = committed.Value
+        });
+    }
+
+    [HttpGet("/api/admin/medicines/import/{importId:int}/status")]
+    [Authorize(Roles = "PharmacyAdmin")]
+    public Task<IActionResult> AdminImportStatus(int importId) => Status(importId);
+
+    [HttpGet("/api/admin/medicines/import/{importId:int}/errors")]
+    [Authorize(Roles = "PharmacyAdmin")]
+    [Produces("text/csv")]
+    public Task<IActionResult> AdminImportErrors(int importId) => Errors(importId);
+
+    private async Task TryWriteImportAuditAsync(string action, string details, int? importId, int? branchId = null)
+    {
+        try
+        {
+            _db.AuditLogs.Add(new AuthDemo.Models.AuditLog
+            {
+                UserId = UserId,
+                UserName = User.Identity?.Name ?? "PharmacyAdmin",
+                Role = User.FindFirstValue(ClaimTypes.Role) ?? "PharmacyAdmin",
+                BranchId = branchId,
+                Action = action,
+                SystemAction = importId.HasValue ? $"{details} (ImportId={importId.Value})" : details,
+                Timestamp = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync();
+        }
+        catch { /* audit failure should not mask import response */ }
     }
 
     // =====================================================
@@ -575,9 +819,8 @@ public class MedicineImportController : ControllerBase
     // This is called only AFTER validation.
     // =====================================================
 
-    // Internal processing only; not a public API endpoint.
-    [NonAction]
-    private async Task<IActionResult> Commit(
+    [HttpPost("{importId:int}/commit")]
+    public async Task<IActionResult> Commit(
         int importId,
         [FromBody] CommitMedicineImportDto request)
     {
@@ -647,6 +890,7 @@ public class MedicineImportController : ControllerBase
                 Message = claimError
             });
         }
+
         var importBranch = await AuthorizedImportBranchAsync(pharmacyId, importId, UserId);
         if (!importBranch.HasValue)
             return NotFound(new { Success = false, Message = "Import not found or not accessible for this branch." });

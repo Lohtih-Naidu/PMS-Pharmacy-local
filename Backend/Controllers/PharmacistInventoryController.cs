@@ -53,6 +53,7 @@ public sealed class PharmacistInventoryController
     // =====================================================
 
     [HttpGet]
+    [HttpGet("/api/pharmacist/stock")]
     public async Task<IActionResult> List(
         [FromQuery] string? search,
         [FromQuery] int page = 1,
@@ -489,5 +490,121 @@ public sealed class PharmacistInventoryController
             Expiry =
                 expiry
         });
+    }
+
+    [HttpGet("/api/pharmacist/medicines")]
+    public async Task<IActionResult> GetBranchMedicines(
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
+        var permissionError = await CheckInventoryPermission("View", ct);
+        if (permissionError != null) return permissionError;
+
+        var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
+            u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+            u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
+            u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive, ct);
+        if (!assigned)
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
+
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _db.Inventories.AsNoTracking()
+            .Where(x => x.PharmacyId == PharmacyId && x.BranchId == BranchId && x.Medicine.IsActive);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var keyword = search.Trim();
+            query = query.Where(x =>
+                x.Medicine.Name.Contains(keyword) ||
+                x.Medicine.MedicineCode.Contains(keyword) ||
+                x.Medicine.GenericName.Contains(keyword) ||
+                x.Medicine.BrandName.Contains(keyword));
+        }
+
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderBy(x => x.Medicine.Name)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(x => new
+            {
+                x.MedicineId,
+                x.Medicine.MedicineCode,
+                x.Medicine.Name,
+                x.Medicine.GenericName,
+                x.Medicine.BrandName,
+                x.Medicine.Category,
+                x.Medicine.DosageForm,
+                x.Medicine.Strength,
+                x.Medicine.Manufacturer,
+                x.Medicine.PackSize,
+                x.AvailableStock,
+                x.CurrentStock,
+                x.MinimumStock,
+                x.MaximumStock,
+                x.ReorderLevel,
+                x.StorageLocation,
+                x.Medicine.IsActive
+            }).ToListAsync(ct);
+
+        return Ok(new { Success = true, Page = page, PageSize = pageSize, Total = total, Items = items });
+    }
+
+    [HttpGet("/api/pharmacist/medicine-batches")]
+    public async Task<IActionResult> GetBranchBatches(
+        [FromQuery] int? medicineId = null,
+        [FromQuery] bool includeExpired = false,
+        CancellationToken ct = default)
+    {
+        Response.Headers.CacheControl = "no-store, private";
+        Response.Headers.Pragma = "no-cache";
+
+        var permissionError = await CheckInventoryPermission("View", ct);
+        if (permissionError != null) return permissionError;
+
+        var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
+            u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
+            u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
+            u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive, ct);
+        if (!assigned)
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
+
+        var today = DateTime.UtcNow.Date;
+        var query = _db.MedicineBatches.AsNoTracking()
+            .Where(b => b.Inventory.PharmacyId == PharmacyId && b.Inventory.BranchId == BranchId);
+
+        if (medicineId.HasValue && medicineId.Value > 0)
+            query = query.Where(b => b.Inventory.MedicineId == medicineId.Value);
+
+        if (!includeExpired)
+            query = query.Where(b => b.ExpiryDate >= today);
+
+        var items = await query.OrderBy(b => b.ExpiryDate)
+            .Select(b => new
+            {
+                b.Id,
+                b.InventoryId,
+                b.Inventory.MedicineId,
+                MedicineName = b.Inventory.Medicine.Name,
+                b.BatchNumber,
+                b.ManufactureDate,
+                b.ExpiryDate,
+                b.QuantityReceived,
+                b.RemainingQuantity,
+                b.PurchasePrice,
+                b.SellingPrice,
+                b.GST,
+                b.IsQuarantined,
+                b.IsRecalled
+            }).ToListAsync(ct);
+
+        return Ok(new { Success = true, Total = items.Count, Items = items });
     }
 }

@@ -13,8 +13,14 @@ public class MedicineImportUploadDto
     [Required(ErrorMessage = "A CSV or XLSX file is required.")]
     public IFormFile File { get; set; } = null!;
 
+    // Optional pharmacy ID check; must match the authenticated user's pharmacy.
+    public int? PharmacyId { get; set; }
+
     // Pharmacy Admin selects any branch in their pharmacy; Pharmacist uses assigned branch.
     public int? BranchId { get; set; }
+
+    // "AddMissingMedicines" (default) or "UpdateExistingStock"
+    public string? Mode { get; set; }
 }
 
 // =====================================================

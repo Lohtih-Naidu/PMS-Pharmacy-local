@@ -151,13 +151,17 @@ public class MedicineImportService : IMedicineImportService
 
         // Allocate one sequence per pharmacy (not per branch). The MySQL
         // advisory lock serializes concurrent uploads for this pharmacy.
+        var isRelational = _db.Database.IsRelational();
         int publicImportId;
         var importLockName = $"MedicineImport-Pharmacy-{pharmacyId}";
         await using (var identityTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
         {
-            var lockAcquired = await _db.Database.SqlQuery<int?>($"SELECT GET_LOCK({importLockName}, 15) AS `Value`").SingleAsync();
-            if (lockAcquired != 1)
-                throw new InvalidOperationException("Unable to allocate pharmacy import ID.");
+            if (isRelational)
+            {
+                var lockAcquired = await _db.Database.SqlQuery<int?>($"SELECT GET_LOCK({importLockName}, 15) AS `Value`").SingleAsync();
+                if (lockAcquired != 1)
+                    throw new InvalidOperationException("Unable to allocate pharmacy import ID.");
+            }
             try
             {
                 publicImportId = (await _db.PharmacyMedicineImportIdentities
@@ -176,7 +180,8 @@ public class MedicineImportService : IMedicineImportService
             }
             finally
             {
-                await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT RELEASE_LOCK({importLockName})");
+                if (isRelational)
+                    await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT RELEASE_LOCK({importLockName})");
             }
         }
 
@@ -443,11 +448,13 @@ public class MedicineImportService : IMedicineImportService
                     dto.ImportStock &&
                     !string.IsNullOrWhiteSpace(data.BatchNumber) &&
                     data.Quantity > 0 &&
-                    data.ManufactureDate != default &&
                     data.ExpiryDate != default;
 
                 if (hasStockData)
                 {
+                    if (data.ManufactureDate == default)
+                        data.ManufactureDate = DateTime.UtcNow.Date;
+
                     await ImportStockAsync(
                         data,
                         medicine,

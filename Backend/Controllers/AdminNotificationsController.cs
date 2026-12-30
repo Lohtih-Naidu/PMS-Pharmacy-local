@@ -187,12 +187,61 @@ public sealed class AdminNotificationsController(
         var outboxId = await notificationService.QueueTestEmailAsync(admin, ct);
         var sent = await notificationService.TryDeliverEmailOutboxAsync(outboxId, ct);
 
+        var outbox = await db.NotificationEmailOutboxes.AsNoTracking()
+            .Where(x => x.Id == outboxId)
+            .Select(x => new { x.Status, x.AttemptCount, x.LastError, x.SentAt, x.NextAttemptAt })
+            .FirstOrDefaultAsync(ct);
+
+        var emailStatus = sent
+            ? "Sent"
+            : !string.IsNullOrWhiteSpace(outbox?.LastError)
+                ? "Failed"
+                : outbox?.Status ?? "Pending";
+
         return Ok(new
         {
             success = true,
-            emailStatus = sent ? "Sent" : "Pending",
-            message = sent ? "Test email sent successfully" : "Test email queued successfully"
+            outboxId,
+            emailStatus,
+            attemptCount = outbox?.AttemptCount ?? 0,
+            sentAt = outbox?.SentAt,
+            nextAttemptAt = outbox?.NextAttemptAt,
+            error = sent ? null : outbox?.LastError,
+            message = sent
+                ? "Test email sent successfully"
+                : !string.IsNullOrWhiteSpace(outbox?.LastError)
+                    ? $"Test email delivery failed and was queued for retry: {outbox.LastError}"
+                    : "Test email queued successfully"
         });
+    }
+
+    [HttpGet("/api/admin/notification-settings/email-status")]
+    public async Task<IActionResult> EmailStatus([FromQuery] int take = 20, CancellationToken ct = default)
+    {
+        var (admin, error) = await GetActiveAdminAsync(ct);
+        if (error != null) return error;
+
+        take = Math.Clamp(take, 1, 50);
+        var items = await db.NotificationEmailOutboxes.AsNoTracking()
+            .Where(x => x.PharmacyId == admin!.PharmacyId && x.RecipientUserId == admin.Id)
+            .OrderByDescending(x => x.Id)
+            .Take(take)
+            .Select(x => new
+            {
+                x.Id,
+                x.NotificationType,
+                x.RecipientEmail,
+                x.Subject,
+                x.Status,
+                x.AttemptCount,
+                x.LastError,
+                x.SentAt,
+                x.NextAttemptAt,
+                x.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(new { success = true, items });
     }
 
     [HttpGet("/api/admin/notifications")]

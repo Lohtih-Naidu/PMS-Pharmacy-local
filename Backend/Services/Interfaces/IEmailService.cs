@@ -24,6 +24,18 @@ public interface IEmailService
         string temporaryPassword,
         string loginUrl);
 
+    async Task<string?> SendPharmacistWelcomeEmailWithContextAsync(
+        string recipientEmail,
+        string recipientName,
+        string temporaryPassword,
+        string loginUrl,
+        string? pharmacyName,
+        string? branchName)
+    {
+        await SendPharmacistWelcomeEmailAsync(recipientEmail, recipientName, temporaryPassword, loginUrl);
+        return null;
+    }
+
     Task SendDemoVideoEmailAsync(
         string recipientEmail,
         string recipientName,

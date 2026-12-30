@@ -139,8 +139,13 @@ public sealed class EmailService : IEmailService
         await SendEmailAsync(recipientEmail, recipientName, message);
     }
 
-    public async Task SendPharmacistWelcomeEmailAsync(
-        string recipientEmail, string recipientName, string temporaryPassword, string loginUrl)
+    public Task SendPharmacistWelcomeEmailAsync(
+        string recipientEmail, string recipientName, string temporaryPassword, string loginUrl) =>
+        SendPharmacistWelcomeEmailWithContextAsync(recipientEmail, recipientName, temporaryPassword, loginUrl, null, null);
+
+    public async Task<string?> SendPharmacistWelcomeEmailWithContextAsync(
+        string recipientEmail, string recipientName, string temporaryPassword, string loginUrl,
+        string? pharmacyName, string? branchName)
     {
         ValidateWelcomeEmailArguments(recipientEmail, recipientName, temporaryPassword, loginUrl);
 
@@ -148,10 +153,15 @@ public sealed class EmailService : IEmailService
         var safeEmail = WebUtility.HtmlEncode(recipientEmail);
         var safePassword = WebUtility.HtmlEncode(temporaryPassword);
         var safeLoginUrl = WebUtility.HtmlEncode(loginUrl);
+        var safePharmacy = string.IsNullOrWhiteSpace(pharmacyName) ? null : WebUtility.HtmlEncode(pharmacyName.Trim());
+        var safeBranch = string.IsNullOrWhiteSpace(branchName) ? null : WebUtility.HtmlEncode(branchName.Trim());
+
+        var pharmacyLine = safePharmacy != null ? $"<p><strong>Pharmacy:</strong> {safePharmacy}</p>" : string.Empty;
+        var branchLine = safeBranch != null ? $"<p><strong>Assigned Branch:</strong> {safeBranch}</p>" : string.Empty;
 
         var message = new MimeMessage
         {
-            Subject = "Your Pharmacist Account",
+            Subject = safePharmacy != null ? $"{pharmacyName!.Trim()} - Your Pharmacist Account" : "Your Pharmacist Account",
             Body = new TextPart("html")
             {
                 Text = $$"""
@@ -171,6 +181,8 @@ public sealed class EmailService : IEmailService
                                 <a href="{{safeLoginUrl}}" style="display:inline-block;padding:12px 20px;background-color:#059669;color:#ffffff;text-decoration:none;border-radius:6px;">Open Pharmacist Login</a>
                             </p>
                             <h3>Login details</h3>
+                            {{pharmacyLine}}
+                            {{branchLine}}
                             <p><strong>Email:</strong> {{safeEmail}}</p>
                             <p><strong>Temporary password:</strong> {{safePassword}}</p>
                             <p style="color:#b45309;"><strong>Important:</strong> You must change this temporary password after your first login.</p>
@@ -184,6 +196,7 @@ public sealed class EmailService : IEmailService
         };
 
         await SendEmailAsync(recipientEmail, recipientName, message);
+        return message.MessageId;
     }
 
     public Task SendPharmacySubscriptionPaymentLinkAsync(
@@ -232,7 +245,7 @@ public sealed class EmailService : IEmailService
         message.From.Add(new MailboxAddress("Pharmacy Management System", settings.Sender));
         message.To.Add(new MailboxAddress(recipientName.Trim(), recipientEmail.Trim()));
 
-        using var client = new SmtpClient();
+        using var client = new SmtpClient { Timeout = 15000 };
         var stage = "connect";
         try
         {
@@ -240,8 +253,8 @@ public sealed class EmailService : IEmailService
             await client.ConnectAsync(settings.Host, settings.Port, SecureSocketOptions.StartTls);
 
             stage = "authenticate";
-            _logger.LogInformation("SMTP STEP 2: Connected. Authenticating sender {Sender}", settings.Sender);
-            await client.AuthenticateAsync(settings.Sender, settings.Password);
+            _logger.LogInformation("SMTP STEP 2: Connected. Authenticating sender {Sender}", settings.Username);
+            await client.AuthenticateAsync(settings.Username, settings.Password);
 
             stage = "send";
             _logger.LogInformation("SMTP STEP 3: Authentication successful. Sending message.");
@@ -273,22 +286,30 @@ public sealed class EmailService : IEmailService
 
     private EmailConfiguration GetEmailSettings()
     {
+        var mailEnabledRaw = _configuration["MAIL_ENABLED"] ?? _configuration["EmailSettings:Enabled"];
+        if (bool.TryParse(mailEnabledRaw, out var mailEnabled) && !mailEnabled)
+            throw new InvalidOperationException("MAIL_DISABLED: Email delivery is disabled.");
+
         var section = _configuration.GetSection("EmailSettings");
-        var sender = section["Email"]?.Trim();
-        var password = section["Password"]?.Replace(" ", "").Trim();
-        var host = section["Host"]?.Trim();
-        var port = section.GetValue<int?>("Port") ?? 587;
+        var sender = (section["Email"] ?? _configuration["SMTP_FROM"] ?? _configuration["SMTP_USER"])?.Trim();
+        var username = (_configuration["SMTP_USER"] ?? section["Username"] ?? sender)?.Trim();
+        var password = (section["Password"] ?? _configuration["SMTP_PASSWORD"])?.Replace(" ", "").Trim();
+        var host = (section["Host"] ?? _configuration["SMTP_HOST"])?.Trim();
+        var portRaw = section.GetValue<int?>("Port")
+            ?? (int.TryParse(_configuration["SMTP_PORT"], out var envPort) ? envPort : 587);
 
         if (string.IsNullOrWhiteSpace(sender))
             throw new InvalidOperationException("EmailSettings:Email is missing.");
+        if (string.IsNullOrWhiteSpace(username))
+            username = sender;
         if (string.IsNullOrWhiteSpace(password))
             throw new InvalidOperationException("EmailSettings:Password is missing.");
         if (string.IsNullOrWhiteSpace(host))
             throw new InvalidOperationException("EmailSettings:Host is missing.");
-        if (port is < 1 or > 65535)
+        if (portRaw is < 1 or > 65535)
             throw new InvalidOperationException("EmailSettings:Port is invalid.");
 
-        return new EmailConfiguration(sender, password, host, port);
+        return new EmailConfiguration(sender, username, password, host, portRaw);
     }
 
     private static void ValidateWelcomeEmailArguments(
@@ -304,5 +325,5 @@ public sealed class EmailService : IEmailService
             throw new ArgumentException("Login URL is required.", nameof(loginUrl));
     }
 
-    private sealed record EmailConfiguration(string Sender, string Password, string Host, int Port);
+    private sealed record EmailConfiguration(string Sender, string Username, string Password, string Host, int Port);
 }
