@@ -390,87 +390,94 @@ public class MedicineImportService : IMedicineImportService
 
             foreach (var row in validRows)
             {
-                var data =
-                    JsonSerializer
-                        .Deserialize<MedicineImportDataDto>(
-                            row.RawData);
-
-                if (data == null)
+                try
                 {
-                    throw new Exception(
-                        $"Could not deserialize row {row.RowNumber}.");
+                    var data =
+                        JsonSerializer
+                            .Deserialize<MedicineImportDataDto>(
+                                row.RawData);
+
+                    if (data == null)
+                    {
+                        throw new Exception(
+                            $"Could not deserialize row {row.RowNumber}.");
+                    }
+
+                    /*
+                     * Medicine
+                     */
+                    var medicine =
+                        await UpsertMedicineAsync(
+                            data,
+                            pharmacyId,
+                            branchId,
+                            import,
+                            dto.UpdateExistingMedicines);
+
+                    /*
+                     * Supplier
+                     */
+                    Supplier? supplier = null;
+                    var hasSupplierData =
+                        !string.IsNullOrWhiteSpace(data.SupplierCode) ||
+                        !string.IsNullOrWhiteSpace(data.SupplierName);
+
+                    if (hasSupplierData)
+                    {
+                        supplier = await UpsertSupplierAsync(
+                            data,
+                            pharmacyId,
+                            branchId,
+                            import,
+                            dto.ImportSuppliers);
+                    }
+
+                    /*
+                     * Important:
+                     *
+                     * Save Medicine/Supplier before Inventory/Batches because
+                     * Medicine.Id and Supplier.Id may be database-generated.
+                     */
+                    await _db.SaveChangesAsync();
+
+                    row.MedicineId = medicine.Id;
+                    row.SupplierId = supplier?.Id;
+
+                    /*
+                     * Inventory / batch / transaction
+                     */
+                    var hasStockData =
+                        dto.ImportStock &&
+                        !string.IsNullOrWhiteSpace(data.BatchNumber) &&
+                        data.Quantity > 0 &&
+                        data.ExpiryDate != default;
+
+                    if (hasStockData)
+                    {
+                        if (data.ManufactureDate == default)
+                            data.ManufactureDate = DateTime.UtcNow.Date;
+
+                        await ImportStockAsync(
+                            data,
+                            medicine,
+                            supplier,
+                            import,
+                            row,
+                            pharmacyId,
+                            branchId,
+                            userId,
+                            dto.DuplicateBatchAction);
+                    }
+
+                    row.Status = "Imported";
+                    row.ProcessedAt = DateTime.UtcNow;
                 }
-
-                /*
-                 * Supplier
-                 */
-                Supplier? supplier = null;
-                var hasSupplierData =
-                    !string.IsNullOrWhiteSpace(data.SupplierCode) ||
-                    !string.IsNullOrWhiteSpace(data.SupplierName);
-
-                if (hasSupplierData)
+                catch (Exception rowEx)
                 {
-                    supplier = await UpsertSupplierAsync(
-                        data,
-                        pharmacyId,
-                        branchId,
-                        import,
-                        dto.ImportSuppliers);
+                    throw new InvalidOperationException(
+                        $"Row {row.RowNumber} failed: {rowEx.Message}",
+                        rowEx);
                 }
-
-                /*
-                 * Medicine
-                 */
-                var medicine =
-                    await UpsertMedicineAsync(
-                        data,
-                        pharmacyId,
-                        branchId,
-                        import,
-                        dto.UpdateExistingMedicines);
-
-                /*
-                 * Important:
-                 *
-                 * Save Medicine/Supplier before Inventory because
-                 * Medicine.Id may be database-generated.
-                 */
-                await _db.SaveChangesAsync();
-
-                row.MedicineId = medicine.Id;
-                row.SupplierId = supplier?.Id;
-
-                /*
-                 * Inventory / batch / transaction
-                 */
-                var hasStockData =
-                    dto.ImportStock &&
-                    !string.IsNullOrWhiteSpace(data.BatchNumber) &&
-                    data.Quantity > 0 &&
-                    data.ExpiryDate != default;
-
-                if (hasStockData)
-                {
-                    if (data.ManufactureDate == default)
-                        data.ManufactureDate = DateTime.UtcNow.Date;
-
-                    await ImportStockAsync(
-                        data,
-                        medicine,
-                        supplier,
-                        import,
-                        row,
-                        pharmacyId,
-                        branchId,
-                        userId,
-                        dto.DuplicateBatchAction);
-                }
-
-                row.Status = "Imported";
-                row.ProcessedAt = DateTime.UtcNow;
-
-                await _db.SaveChangesAsync();
             }
 
             import.Status =
@@ -483,6 +490,27 @@ public class MedicineImportService : IMedicineImportService
             await _db.SaveChangesAsync();
 
             await transaction.CommitAsync();
+
+            // Post-commit verification filtered by PharmacyId, BranchId, and ImportId
+            var verifiedImport = await _db.MedicineImports
+                .AsNoTracking()
+                .Where(x =>
+                    x.Id == internalImportId &&
+                    x.PharmacyId == pharmacyId &&
+                    x.BranchId == branchId)
+                .Select(x => new
+                {
+                    x.Status,
+                    ImportedRows = x.Rows.Count(r => r.Status == "Imported")
+                })
+                .FirstOrDefaultAsync();
+
+            if (verifiedImport == null ||
+                (verifiedImport.Status != "Completed" && verifiedImport.Status != "PartiallyCompleted"))
+            {
+                throw new InvalidOperationException(
+                    $"Post-commit verification failed for ImportId={importId}, PharmacyId={pharmacyId}, BranchId={branchId}.");
+            }
 
             return new
             {
@@ -497,7 +525,8 @@ public class MedicineImportService : IMedicineImportService
                 import.UpdatedMedicines,
                 import.CreatedSuppliers,
                 import.CreatedBatches,
-                import.StockUnitsAdded
+                import.StockUnitsAdded,
+                VerifiedImportedRows = verifiedImport.ImportedRows
             };
         }
         catch
@@ -505,14 +534,25 @@ public class MedicineImportService : IMedicineImportService
             await transaction.RollbackAsync();
 
             /*
-             * After rollback, mark import as failed.
+             * Clear uncommitted tracked changes before persisting Failed status
+             * so dirty entities from the rolled-back transaction are not re-saved.
              */
-            import.Status = "Failed";
-            import.CompletedAt = DateTime.UtcNow;
+            _db.ChangeTracker.Clear();
 
             try
             {
-                await _db.SaveChangesAsync();
+                var failedImport = await _db.MedicineImports
+                    .FirstOrDefaultAsync(x =>
+                        x.Id == internalImportId &&
+                        x.PharmacyId == pharmacyId &&
+                        x.BranchId == branchId);
+
+                if (failedImport != null)
+                {
+                    failedImport.Status = "Failed";
+                    failedImport.CompletedAt = DateTime.UtcNow;
+                    await _db.SaveChangesAsync();
+                }
             }
             catch
             {

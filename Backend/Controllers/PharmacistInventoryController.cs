@@ -1,4 +1,5 @@
 using AuthDemo.Data;
+using AuthDemo.Helpers;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -44,6 +45,33 @@ public sealed class PharmacistInventoryController
         return Task.FromResult<IActionResult?>(null);
     }
 
+    private async Task<(bool Ok, int PharmacyId, int BranchId, string BranchName)> ResolveAssignedBranchAsync(
+        CancellationToken ct)
+    {
+        var pharmacist = await _db.Users.AsNoTracking()
+            .Where(u =>
+                u.Id == UserId &&
+                u.Role == "Pharmacist" &&
+                u.IsActive &&
+                u.PharmacyId != null &&
+                u.BranchId != null &&
+                u.Branch != null &&
+                u.Branch.PharmacyId == u.PharmacyId &&
+                u.Branch.IsActive)
+            .Select(u => new
+            {
+                PharmacyId = u.PharmacyId!.Value,
+                BranchId = u.BranchId!.Value,
+                BranchName = u.Branch!.Name
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (pharmacist == null)
+            return (false, 0, 0, string.Empty);
+
+        return (true, pharmacist.PharmacyId, pharmacist.BranchId, pharmacist.BranchName);
+    }
+
     // =====================================================
     // LIST INVENTORY
     //
@@ -71,15 +99,14 @@ public sealed class PharmacistInventoryController
         if (permissionError != null)
             return permissionError;
 
-        // Verify the current assignment against the database (not only JWT claims).
-        var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
-            u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
-            u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
-            u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive,
-            ct);
-        if (!assigned)
+        // Resolve PharmacyId, BranchId, and BranchName directly from the authenticated pharmacist's DB assignment.
+        var assignment = await ResolveAssignedBranchAsync(ct);
+        if (!assignment.Ok)
             return StatusCode(StatusCodes.Status403Forbidden,
                 new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
+        var pharmacyId = assignment.PharmacyId;
+        var branchId = assignment.BranchId;
+        var branchName = assignment.BranchName;
 
         page =
             Math.Max(
@@ -96,8 +123,10 @@ public sealed class PharmacistInventoryController
             _db.Inventories
                 .AsNoTracking()
                 .Where(x =>
-                    x.PharmacyId == PharmacyId &&
-                    x.BranchId == BranchId);
+                    x.PharmacyId == pharmacyId &&
+                    x.BranchId == branchId &&
+                    x.Medicine.PharmacyId == pharmacyId &&
+                    x.Medicine.BranchId == branchId);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -171,9 +200,15 @@ public sealed class PharmacistInventoryController
                 })
                 .ToListAsync(ct);
 
+        var publicBranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, pharmacyId, branchId, ct);
+
         return Ok(new
         {
             Success = true,
+
+            PharmacyId = pharmacyId,
+            BranchId = publicBranchId,
+            BranchName = branchName,
 
             Page =
                 page,
@@ -505,19 +540,25 @@ public sealed class PharmacistInventoryController
         var permissionError = await CheckInventoryPermission("View", ct);
         if (permissionError != null) return permissionError;
 
-        var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
-            u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
-            u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
-            u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive, ct);
-        if (!assigned)
+        var assignment = await ResolveAssignedBranchAsync(ct);
+        if (!assignment.Ok)
             return StatusCode(StatusCodes.Status403Forbidden,
                 new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
+        var pharmacyId = assignment.PharmacyId;
+        var branchId = assignment.BranchId;
+        var branchName = assignment.BranchName;
+        var publicBranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, pharmacyId, branchId, ct);
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
         var query = _db.Inventories.AsNoTracking()
-            .Where(x => x.PharmacyId == PharmacyId && x.BranchId == BranchId && x.Medicine.IsActive);
+            .Where(x =>
+                x.PharmacyId == pharmacyId &&
+                x.BranchId == branchId &&
+                x.Medicine.PharmacyId == pharmacyId &&
+                x.Medicine.BranchId == branchId &&
+                x.Medicine.IsActive);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -553,7 +594,18 @@ public sealed class PharmacistInventoryController
                 x.Medicine.IsActive
             }).ToListAsync(ct);
 
-        return Ok(new { Success = true, Page = page, PageSize = pageSize, Total = total, Items = items });
+        return Ok(new
+        {
+            Success = true,
+            PharmacyId = pharmacyId,
+            BranchId = publicBranchId,
+            BranchName = branchName,
+            Page = page,
+            PageSize = pageSize,
+            Total = total,
+            Items = items,
+            Medicines = items
+        });
     }
 
     [HttpGet("/api/pharmacist/medicine-batches")]
@@ -568,17 +620,22 @@ public sealed class PharmacistInventoryController
         var permissionError = await CheckInventoryPermission("View", ct);
         if (permissionError != null) return permissionError;
 
-        var assigned = await _db.Users.AsNoTracking().AnyAsync(u =>
-            u.Id == UserId && u.Role == "Pharmacist" && u.IsActive &&
-            u.PharmacyId == PharmacyId && u.BranchId == BranchId &&
-            u.Branch != null && u.Branch.PharmacyId == PharmacyId && u.Branch.IsActive, ct);
-        if (!assigned)
+        var assignment = await ResolveAssignedBranchAsync(ct);
+        if (!assignment.Ok)
             return StatusCode(StatusCodes.Status403Forbidden,
                 new { Success = false, Message = "No active pharmacist assignment for this pharmacy branch." });
+        var pharmacyId = assignment.PharmacyId;
+        var branchId = assignment.BranchId;
+        var branchName = assignment.BranchName;
+        var publicBranchId = await PharmacyPublicBranchMapper.GetPublicBranchIdAsync(_db, pharmacyId, branchId, ct);
 
         var today = DateTime.UtcNow.Date;
         var query = _db.MedicineBatches.AsNoTracking()
-            .Where(b => b.Inventory.PharmacyId == PharmacyId && b.Inventory.BranchId == BranchId);
+            .Where(b =>
+                b.Inventory.PharmacyId == pharmacyId &&
+                b.Inventory.BranchId == branchId &&
+                b.Inventory.Medicine.PharmacyId == pharmacyId &&
+                b.Inventory.Medicine.BranchId == branchId);
 
         if (medicineId.HasValue && medicineId.Value > 0)
             query = query.Where(b => b.Inventory.MedicineId == medicineId.Value);
@@ -605,6 +662,14 @@ public sealed class PharmacistInventoryController
                 b.IsRecalled
             }).ToListAsync(ct);
 
-        return Ok(new { Success = true, Total = items.Count, Items = items });
+        return Ok(new
+        {
+            Success = true,
+            PharmacyId = pharmacyId,
+            BranchId = publicBranchId,
+            BranchName = branchName,
+            Total = items.Count,
+            Items = items
+        });
     }
 }

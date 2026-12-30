@@ -289,10 +289,11 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         foreach (var x in dto.Medicines)
         {
             var calculated = (long)(x.Morning + x.Afternoon + x.Evening) * x.DurationDays;
-            if (calculated < 1 || calculated > 100000 || x.Quantity.HasValue && (x.Quantity < 1 || x.Quantity > 100000))
+            var effectiveQty = x.Quantity.HasValue ? (long)x.Quantity.Value : calculated;
+            if (effectiveQty < 1 || effectiveQty > 100000 || calculated > 100000)
                 return (null, "Quantity must be between 1 and 100000.");
             var med = medicines[x.MedicineId];
-            var qty = x.Quantity ?? (int)calculated;
+            var qty = (int)effectiveQty;
             lines.Add(new PharmacyPrescriptionDraftLine { MedicineId = x.MedicineId, MedicineName = med.Name, Strength = med.Strength,
                 MorningUnits = x.Morning, AfternoonUnits = x.Afternoon, EveningUnits = x.Evening,
                 DurationDays = x.DurationDays, Quantity = qty, UnitPrice = med.SellingPrice,

@@ -596,6 +596,23 @@ public class MedicineImportController : ControllerBase
             return result;
         }
 
+        var createdMedicines = 0;
+        var updatedMedicines = 0;
+        var createdBatches = 0;
+        var stockUnitsAdded = 0;
+        if (committed.Value != null)
+        {
+            using var commitJson = System.Text.Json.JsonDocument.Parse(
+                System.Text.Json.JsonSerializer.Serialize(committed.Value));
+            if (commitJson.RootElement.TryGetProperty("Data", out var commitData))
+            {
+                if (commitData.TryGetProperty("CreatedMedicines", out var cm)) createdMedicines = cm.GetInt32();
+                if (commitData.TryGetProperty("UpdatedMedicines", out var um)) updatedMedicines = um.GetInt32();
+                if (commitData.TryGetProperty("CreatedBatches", out var cb)) createdBatches = cb.GetInt32();
+                if (commitData.TryGetProperty("StockUnitsAdded", out var sua)) stockUnitsAdded = sua.GetInt32();
+            }
+        }
+
         _logger?.LogInformation("Medicine import transaction committed. ImportId={ImportId}, PharmacyId={PharmacyId}, BranchId={BranchId}, CommittedRows={CommittedRows}",
             importId, pharmacyId, resolvedBranchId, validRows);
         await TryWriteImportAuditAsync("Import Completed", $"Import {importId} completed (total={totalRows}, successful={validRows}).", importId);
@@ -613,6 +630,10 @@ public class MedicineImportController : ControllerBase
             SavedMedicineCount = validRows,
             ValidRows = validRows,
             InvalidRows = invalidRows,
+            CreatedMedicines = createdMedicines,
+            UpdatedMedicines = updatedMedicines,
+            CreatedBatches = createdBatches,
+            StockUnitsAdded = stockUnitsAdded,
             Errors = errors,
             Data = committed.Value
         });

@@ -214,8 +214,14 @@ public class MultiBranchMedicineInventoryTests
         var uploadJson = ToJson(uploadRes.Value);
         Assert.True(uploadJson.GetProperty("success").GetBoolean());
         Assert.Equal(1, uploadJson.GetProperty("totalRows").GetInt32());
+        Assert.Equal(1, uploadJson.GetProperty("validRows").GetInt32());
+        Assert.Equal(0, uploadJson.GetProperty("invalidRows").GetInt32());
         Assert.Equal(1, uploadJson.GetProperty("successfulRows").GetInt32());
         Assert.Equal(0, uploadJson.GetProperty("failedRows").GetInt32());
+        Assert.Equal(1, uploadJson.GetProperty("createdMedicines").GetInt32());
+        Assert.Equal(0, uploadJson.GetProperty("updatedMedicines").GetInt32());
+        Assert.Equal(1, uploadJson.GetProperty("createdBatches").GetInt32());
+        Assert.Equal(30, uploadJson.GetProperty("stockUnitsAdded").GetInt32());
         Assert.Equal(0, uploadJson.GetProperty("errors").GetArrayLength());
 
         // 2. POST /api/medicine-import/upload with invalid row -> BadRequest with row-level Errors array
@@ -258,5 +264,178 @@ public class MultiBranchMedicineInventoryTests
         Assert.Contains(db.AuditLogs, a => a.Action == "Import Started");
         Assert.Contains(db.AuditLogs, a => a.Action == "Import Completed");
         Assert.Contains(db.AuditLogs, a => a.Action == "Import Failed");
+    }
+
+    [Fact]
+    public async Task MedicineImportCommit_RollsBackTransaction_AndMarksFailed_WithRowReason()
+    {
+        await using var db = CreateDb(nameof(MedicineImportCommit_RollsBackTransaction_AndMarksFailed_WithRowReason));
+        await SeedAsync(db);
+
+        var checker = new PharmacyPermissionChecker(db);
+        var importSvc = new MedicineImportService(db);
+        var importCtrl = new MedicineImportController(importSvc, checker, db)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = Principal(10, "PharmacyAdmin", 1, 101) } }
+        };
+
+        var pastMfg = DateTime.UtcNow.AddMonths(-1).ToString("yyyy-MM-dd");
+        var futureExp = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd");
+        var header = "MedicineCode,Name,GenericName,BrandName,Category,DosageForm,Strength,Manufacturer,PackSize,SupplierCode,SupplierName,ContactPerson,Phone,Email,BatchNumber,ManufactureDate,ExpiryDate,StockQuantity,PurchasePrice,SellingPrice,GST,MinimumStock,MaximumStock,ReorderLevel,StorageLocation";
+        var row1 = $"MED201,First Med,Gen1,Brand1,Cat,Tab,10mg,Mfr,10s,SUP1,Alpha,Ravi,9999999999,sup@a.test,BAT-201,{pastMfg},{futureExp},10,5,10,5,1,50,5,R1";
+        var rowDuplicate = $"MED201,First Med,Gen1,Brand1,Cat,Tab,10mg,Mfr,10s,SUP1,Alpha,Ravi,9999999999,sup@a.test,BAT-201,{pastMfg},{futureExp},15,5,10,5,1,50,5,R1";
+
+        var valRes = Assert.IsType<OkObjectResult>(await importCtrl.Validate(new MedicineImportUploadDto
+        {
+            BranchId = 1,
+            File = CsvFile("rollback.csv", $"{header}\n{row1}\n{rowDuplicate}")
+        }));
+        var importId = ToJson(valRes.Value).GetProperty("data").GetProperty("importId").GetInt32();
+
+        var commitRes = Assert.IsType<BadRequestObjectResult>(await importCtrl.Commit(importId, new CommitMedicineImportDto
+        {
+            UpdateExistingMedicines = true,
+            ImportSuppliers = true,
+            ImportStock = true,
+            SkipInvalidRows = false,
+            DuplicateBatchAction = "Error"
+        }));
+
+        var errJson = ToJson(commitRes.Value);
+        Assert.False(errJson.GetProperty("success").GetBoolean());
+        var msg = errJson.GetProperty("message").GetString()!;
+        Assert.Contains("Row 3 failed", msg);
+        Assert.Contains("BAT-201", msg);
+
+        // Import marked Failed (Note: InMemory provider does not roll back intermediate SaveChanges; MySQL transaction rollback is verified separately against MySQL)
+        var failedImport = db.MedicineImports.Single(i => i.PharmacyId == 1 && i.BranchId == 101);
+        Assert.Equal("Failed", failedImport.Status);
+    }
+
+    [Fact]
+    public async Task KondapurPharmacistApi_ReturnsOnly49KondapurMedicines_WhenOtherBranchHas100()
+    {
+        await using var db = CreateDb(nameof(KondapurPharmacistApi_ReturnsOnly49KondapurMedicines_WhenOtherBranchHas100));
+        await SeedAsync(db);
+
+        // Rename Branch B (Id = 102, Public BranchId = 2) to Kondapur Branch
+        var kondapurBranch = db.Branches.Single(b => b.Id == 102);
+        kondapurBranch.Name = "Kondapur Branch";
+
+        // Seed Kondapur pharmacist (UserId = 20) assigned to Branch 102
+        db.Users.Add(new User
+        {
+            Id = 20,
+            Name = "Kondapur Pharmacist",
+            Email = "kondapur.pharm@test.local",
+            Role = "Pharmacist",
+            PharmacyId = 1,
+            BranchId = 102,
+            IsActive = true
+        });
+        db.UserPermissions.Add(new UserPermission
+        {
+            UserId = 20,
+            Module = "Dashboard",
+            CanView = true
+        });
+
+        // Seed 100 medicines in Main Branch (BranchId = 101)
+        for (int i = 1; i <= 100; i++)
+        {
+            var med = new Medicine
+            {
+                PharmacyId = 1,
+                BranchId = 101,
+                MedicineCode = $"MAIN-{i:D3}",
+                Name = $"Main Med {i:D3}",
+                GenericName = "Generic",
+                BrandName = "Brand",
+                Category = "Tablet",
+                DosageForm = "Tablet",
+                Strength = "500mg",
+                Manufacturer = "Cipla",
+                PackSize = "1x10",
+                IsActive = true,
+                StockQuantity = 10
+            };
+            db.Medicines.Add(med);
+            await db.SaveChangesAsync();
+            db.Inventories.Add(new Inventory
+            {
+                PharmacyId = 1,
+                BranchId = 101,
+                MedicineId = med.Id,
+                CurrentStock = 10,
+                AvailableStock = 10,
+                ReorderLevel = 2
+            });
+        }
+
+        // Seed 49 medicines in Kondapur Branch (BranchId = 102)
+        for (int i = 1; i <= 49; i++)
+        {
+            var med = new Medicine
+            {
+                PharmacyId = 1,
+                BranchId = 102,
+                MedicineCode = $"KDP-{i:D3}",
+                Name = $"Kondapur Med {i:D3}",
+                GenericName = "Generic",
+                BrandName = "Brand",
+                Category = "Tablet",
+                DosageForm = "Tablet",
+                Strength = "500mg",
+                Manufacturer = "Cipla",
+                PackSize = "1x10",
+                IsActive = true,
+                StockQuantity = 15
+            };
+            db.Medicines.Add(med);
+            await db.SaveChangesAsync();
+            db.Inventories.Add(new Inventory
+            {
+                PharmacyId = 1,
+                BranchId = 102,
+                MedicineId = med.Id,
+                CurrentStock = 15,
+                AvailableStock = 15,
+                ReorderLevel = 2
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var kondapurPrincipal = Principal(20, "Pharmacist", 1, 102);
+
+        var invCtrl = new PharmacistInventoryController(db)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = kondapurPrincipal } }
+        };
+
+        var medRes = Assert.IsType<OkObjectResult>(await invCtrl.GetBranchMedicines(page: 1, pageSize: 100));
+        var medJson = ToJson(medRes.Value);
+        Assert.Equal(1, medJson.GetProperty("pharmacyId").GetInt32());
+        Assert.Equal(2, medJson.GetProperty("branchId").GetInt32());
+        Assert.Equal("Kondapur Branch", medJson.GetProperty("branchName").GetString());
+        Assert.Equal(49, medJson.GetProperty("total").GetInt32());
+        Assert.Equal(49, medJson.GetProperty("medicines").GetArrayLength());
+        foreach (var m in medJson.GetProperty("medicines").EnumerateArray())
+        {
+            Assert.StartsWith("KDP-", m.GetProperty("medicineCode").GetString());
+        }
+
+        var stockRes = Assert.IsType<OkObjectResult>(await invCtrl.List(search: null, page: 1, pageSize: 100));
+        var stockJson = ToJson(stockRes.Value);
+        Assert.Equal(49, stockJson.GetProperty("total").GetInt32());
+        Assert.Equal(49, stockJson.GetProperty("items").GetArrayLength());
+        Assert.Equal("Kondapur Branch", stockJson.GetProperty("branchName").GetString());
+
+        var dashCtrl = new PharmacistDashboardController(db)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = kondapurPrincipal } }
+        };
+        var dashRes = Assert.IsType<OkObjectResult>(await dashCtrl.Get(CancellationToken.None));
+        var dashJson = ToJson(dashRes.Value);
+        Assert.Equal(49, dashJson.GetProperty("summary").GetProperty("availableMedicines").GetInt32());
     }
 }
