@@ -511,10 +511,97 @@ public class PharmacyController : PharmacyApiControllerBase
             });
         }
 
+        var rxMeta = await _db.Prescriptions.AsNoTracking()
+            .Where(x => x.Id == id && x.PharmacyId == PharmacyId && x.BranchId == BranchId)
+            .Select(x => new
+            {
+                x.Id,
+                x.PharmacyId,
+                x.BranchId,
+                x.Status,
+                x.PrescriptionDate,
+                Patient = x.Patient == null ? null : new
+                {
+                    Id = x.Patient.PharmacyPatientId,
+                    x.Patient.Name,
+                    x.Patient.Phone,
+                    x.Patient.Age,
+                    x.Patient.Gender
+                },
+                DoctorName = x.Doctor != null ? x.Doctor.Name : null,
+                Items = x.Medicines.OrderBy(m => m.Id).Select(m => new
+                {
+                    m.Id,
+                    m.MedicineId,
+                    MedicineName = string.IsNullOrWhiteSpace(m.MedicineName) && m.Medicine != null ? m.Medicine.Name : m.MedicineName,
+                    Strength = m.Medicine != null ? m.Medicine.Strength : null,
+                    m.Dosage,
+                    m.Days,
+                    m.Quantity,
+                    m.Instructions,
+                    SellingPrice = m.Medicine != null ? m.Medicine.SellingPrice : 0m
+                }).ToList()
+            })
+            .FirstOrDefaultAsync();
+
+        var pharmacyName = await _db.Pharmacies.AsNoTracking()
+            .Where(p => p.Id == PharmacyId).Select(p => p.Name).FirstOrDefaultAsync();
+        var branchName = await _db.Branches.AsNoTracking()
+            .Where(b => b.Id == BranchId && b.PharmacyId == PharmacyId).Select(b => b.Name).FirstOrDefaultAsync();
+        var billId = await _db.PharmacyBills.AsNoTracking()
+            .Where(b => b.PharmacyId == PharmacyId && b.BranchId == BranchId && b.PrescriptionId == id)
+            .OrderByDescending(b => b.Id)
+            .Select(b => (int?)b.Id)
+            .FirstOrDefaultAsync();
+        var hasPhoto = await _db.PharmacyUploadedEvidences.AsNoTracking()
+            .AnyAsync(e => e.PharmacyId == PharmacyId && e.BranchId == BranchId && e.PrescriptionId == id && e.EvidenceType == "PrescriptionPhoto");
+        var photoUrl = hasPhoto ? $"/api/pharmacy/prescriptions/{id}/photo" : null;
+
+        var itemIds = rxMeta?.Items.Select(i => i.Id).ToArray() ?? Array.Empty<int>();
+        var doseDetails = itemIds.Length == 0
+            ? new Dictionary<int, AuthDemo.Models.PharmacyPrescriptionDoseDetail>()
+            : await _db.PharmacyPrescriptionDoseDetails.AsNoTracking()
+                .Where(d => itemIds.Contains(d.PrescriptionItemId))
+                .ToDictionaryAsync(d => d.PrescriptionItemId);
+
+        var medicines = (rxMeta?.Items ?? Enumerable.Empty<dynamic>()).Select(i =>
+        {
+            doseDetails.TryGetValue((int)i.Id, out var d);
+            decimal unitPrice = d?.UnitPriceAtPrescription ?? (decimal)i.SellingPrice;
+            int qty = (int)i.Quantity;
+            int days = d?.DurationDays ?? (int)i.Days;
+            return new
+            {
+                medicineId = (int)i.MedicineId,
+                medicineName = (string?)i.MedicineName,
+                strength = (string?)i.Strength,
+                dosage = (string?)i.Dosage,
+                frequency = d != null ? $"{d.MorningUnits}-{d.AfternoonUnits}-{d.EveningUnits}" : (string?)i.Dosage,
+                duration = days > 0 ? $"{days} days" : null,
+                durationDays = days,
+                quantity = qty,
+                instructions = (string?)i.Instructions,
+                unitPrice,
+                totalAmount = Math.Round(qty * unitPrice, 2)
+            };
+        }).ToList();
+
         return Ok(new
         {
             Success = true,
-            Prescription = result
+            Prescription = result,
+            prescriptionId = id,
+            pharmacyId = PharmacyId,
+            pharmacyName,
+            branchId = BranchId,
+            branchName,
+            patient = rxMeta?.Patient,
+            doctorName = rxMeta?.DoctorName ?? result.DoctorName,
+            prescriptionDate = (rxMeta?.PrescriptionDate ?? result.PrescriptionDate).ToString("yyyy-MM-dd"),
+            status = rxMeta?.Status ?? result.Status,
+            billId,
+            photoUrl,
+            medicines
         });
     }
 
@@ -527,7 +614,12 @@ public class PharmacyController : PharmacyApiControllerBase
     [HttpGet("prescriptions")]
     public async Task<IActionResult> Prescriptions(
         [FromQuery] string? status,
-        [FromQuery] string? search)
+        [FromQuery] string? search,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        [FromQuery] int? patientId = null,
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null)
     {
         Response.Headers.CacheControl = "no-store, private";
         Response.Headers.Pragma = "no-cache";
@@ -536,8 +628,28 @@ public class PharmacyController : PharmacyApiControllerBase
         if (permissionError != null)
             return permissionError;
 
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
         var query = _db.Prescriptions.AsNoTracking()
             .Where(x => x.PharmacyId == PharmacyId && x.BranchId == BranchId);
+
+        if (patientId.HasValue && patientId.Value > 0)
+        {
+            query = query.Where(x => x.Patient != null && (x.Patient.PharmacyPatientId == patientId.Value || x.PatientId == patientId.Value));
+        }
+
+        if (fromDate.HasValue)
+        {
+            var startUtc = fromDate.Value.Date;
+            query = query.Where(x => x.PrescriptionDate >= startUtc);
+        }
+
+        if (toDate.HasValue)
+        {
+            var endExclusiveUtc = toDate.Value.Date.AddDays(1);
+            query = query.Where(x => x.PrescriptionDate < endExclusiveUtc);
+        }
 
         // Frontend status labels are normalized to the status values used by
         // the prescription workflow in the database.
@@ -568,8 +680,12 @@ public class PharmacyController : PharmacyApiControllerBase
                 x.Medicines.Any(m => m.Medicine.Name.Contains(keyword)));
         }
 
-        var items = await query
+        var totalItems = await query.CountAsync();
+        var rawItems = await query
             .OrderByDescending(x => x.PrescriptionDate)
+            .ThenByDescending(x => x.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .Select(x => new
             {
                 PrescriptionId = x.Id,
@@ -585,8 +701,51 @@ public class PharmacyController : PharmacyApiControllerBase
             })
             .ToListAsync();
 
+        var rxIds = rawItems.Select(x => x.PrescriptionId).ToArray();
+        var photoRxIds = rxIds.Length == 0
+            ? new HashSet<int>()
+            : (await _db.PharmacyUploadedEvidences.AsNoTracking()
+                .Where(e => e.PharmacyId == PharmacyId && e.BranchId == BranchId &&
+                            e.PrescriptionId != null && rxIds.Contains(e.PrescriptionId.Value) &&
+                            e.EvidenceType == "PrescriptionPhoto")
+                .Select(e => e.PrescriptionId!.Value)
+                .Distinct()
+                .ToListAsync()).ToHashSet();
+
+        var billLookup = rxIds.Length == 0
+            ? new Dictionary<int, int>()
+            : (await _db.PharmacyBills.AsNoTracking()
+                .Where(b => b.PharmacyId == PharmacyId && b.BranchId == BranchId &&
+                            rxIds.Contains(b.PrescriptionId))
+                .GroupBy(b => b.PrescriptionId)
+                .Select(g => new { PrescriptionId = g.Key, BillId = g.Max(b => b.Id) })
+                .ToListAsync()).ToDictionary(x => x.PrescriptionId, x => x.BillId);
+
+        var items = rawItems.Select(x => new
+        {
+            x.PrescriptionId,
+            x.PatientId,
+            x.PatientName,
+            x.PatientMobile,
+            x.DoctorId,
+            x.Doctor,
+            x.PrescriptionDate,
+            x.Medicines,
+            x.Items,
+            x.Status,
+            BillId = billLookup.TryGetValue(x.PrescriptionId, out var bid) ? (int?)bid : null,
+            PhotoUrl = photoRxIds.Contains(x.PrescriptionId) ? $"/api/pharmacy/prescriptions/{x.PrescriptionId}/photo" : null
+        }).ToList();
+
+        var branchName = await _db.Branches.AsNoTracking()
+            .Where(b => b.Id == BranchId && b.PharmacyId == PharmacyId)
+            .Select(b => b.Name)
+            .FirstOrDefaultAsync();
+
         var all = _db.Prescriptions.AsNoTracking()
             .Where(x => x.PharmacyId == PharmacyId && x.BranchId == BranchId);
+
+        var totalPages = totalItems == 0 ? 0 : (int)Math.Ceiling(totalItems / (double)pageSize);
 
         return Ok(new
         {
@@ -598,6 +757,20 @@ public class PharmacyController : PharmacyApiControllerBase
                 PartiallyDispensed = await all.CountAsync(x => x.Status == AuthDemo.Models.Prescription.StatusPartiallyDispensed),
                 Dispensed = await all.CountAsync(x => x.Status == AuthDemo.Models.Prescription.StatusDispensed),
                 Cancelled = await all.CountAsync(x => x.Status == AuthDemo.Models.Prescription.StatusCancelled)
+            },
+            Pagination = new
+            {
+                Page = page,
+                PageSize = pageSize,
+                TotalItems = totalItems,
+                TotalPages = totalPages,
+                HasMore = (long)page * pageSize < totalItems
+            },
+            Scope = new
+            {
+                PharmacyId,
+                BranchId,
+                BranchName = branchName
             },
             Items = items
         });

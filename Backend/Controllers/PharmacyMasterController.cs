@@ -41,6 +41,43 @@ public sealed class PharmacyMasterController : ControllerBase
         return x==null ? NotFound(new {Success=false,Message="Pharmacy was not found."}) : Ok(new {Success=true,Pharmacy=x});
     }
 
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> Update(int id, [FromBody] UpdatePharmacyMasterDto dto)
+    {
+        var pharmacy = await _db.Pharmacies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted);
+        if (pharmacy == null)
+            return NotFound(new { Success = false, Message = "Pharmacy was not found." });
+
+        if (!string.IsNullOrWhiteSpace(dto.Name)) pharmacy.Name = dto.Name.Trim();
+        if (dto.Phone != null) pharmacy.Phone = dto.Phone.Trim();
+        if (dto.Email != null) pharmacy.Email = dto.Email.Trim();
+        if (dto.Address != null) pharmacy.Address = dto.Address.Trim();
+        if (dto.City != null) pharmacy.City = dto.City.Trim();
+        if (dto.District != null) pharmacy.District = dto.District.Trim();
+        if (dto.State != null) pharmacy.State = dto.State.Trim();
+        if (dto.Country != null) pharmacy.Country = dto.Country.Trim();
+        if (dto.PostalCode != null) pharmacy.PostalCode = dto.PostalCode.Trim();
+        if (dto.IsActive.HasValue) pharmacy.IsActive = dto.IsActive.Value;
+        pharmacy.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync();
+        return Ok(new { Success = true, Message = "Pharmacy updated.", Pharmacy = new { pharmacy.Id, pharmacy.Name, pharmacy.IsActive } });
+    }
+
+    public sealed class UpdatePharmacyMasterDto
+    {
+        public string? Name { get; set; }
+        public string? Phone { get; set; }
+        public string? Email { get; set; }
+        public string? Address { get; set; }
+        public string? City { get; set; }
+        public string? District { get; set; }
+        public string? State { get; set; }
+        public string? Country { get; set; }
+        public string? PostalCode { get; set; }
+        public bool? IsActive { get; set; }
+    }
+
     // Pharmacy activation/deactivation is owned by PharmacyAdmin only.
 
 }

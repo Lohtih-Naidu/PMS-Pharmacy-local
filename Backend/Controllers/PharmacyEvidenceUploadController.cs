@@ -72,6 +72,47 @@ public sealed class PharmacyEvidenceUploadController : ControllerBase
         return await SaveImage(file, a.Pharmacy, a.Branch, a.User, "PrescriptionPhoto", null, prescriptionId, null);
     }
 
+    [HttpGet("prescriptions/{prescriptionId:int}/photo")]
+    public async Task<IActionResult> GetPrescriptionPhoto(int prescriptionId)
+    {
+        var rx = await _db.Prescriptions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == prescriptionId);
+        if (rx == null) return NotFound(new { success = false, message = "Prescription not found." });
+
+        var a = await _access.ResolveAsync(User, null, rx.BranchId);
+        if (a.Error != null || a.Pharmacy != rx.PharmacyId) return Forbid();
+        if (!await _access.CanAsync(a.User, "Prescriptions", "View")) return Forbid();
+
+        var evidence = await _db.PharmacyUploadedEvidences.AsNoTracking()
+            .Where(x => x.PrescriptionId == prescriptionId &&
+                        x.PharmacyId == a.Pharmacy &&
+                        x.BranchId == a.Branch &&
+                        x.EvidenceType == "PrescriptionPhoto")
+            .OrderByDescending(x => x.UploadedAt)
+            .ThenByDescending(x => x.Id)
+            .FirstOrDefaultAsync();
+
+        if (evidence == null)
+            return NotFound(new { success = false, message = "No prescription photo attached." });
+
+        try
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                BranchId = a.Branch,
+                UserId = a.User,
+                Action = "Prescription Photo Viewed",
+                SystemAction = $"Prescription #{prescriptionId}",
+                Timestamp = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync();
+        }
+        catch { /* audit logging must not block photo retrieval */ }
+
+        Response.Headers["Cache-Control"] = "no-store, private";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(evidence.Content, evidence.ContentType);
+    }
+
     [HttpPost("bills/{billId:int}/receipt-photo")]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxImageBytes + 100_000)]
@@ -133,16 +174,25 @@ public sealed class PharmacyEvidenceUploadController : ControllerBase
         var evidence = _evidenceService.CreateEntity(validated!, pharmacy, branch, user, kind, draftId, prescriptionId, billId);
         await _db.SaveChangesAsync();
 
+        var photoUrl = prescriptionId.HasValue
+            ? $"/api/pharmacy/prescriptions/{prescriptionId.Value}/photo"
+            : $"/api/pharmacy/evidence/{evidence.Id}";
+
         return StatusCode(201, new
         {
+            success = true,
+            attachmentId = evidence.Id,
+            photoUrl,
             data = new
             {
                 evidenceId = evidence.Id,
+                attachmentId = evidence.Id,
                 evidence.EvidenceType,
                 evidence.FileName,
                 evidence.ContentType,
                 sizeBytes = validated!.CleanBytes.Length,
-                imageUrl = $"/api/pharmacy/evidence/{evidence.Id}"
+                imageUrl = $"/api/pharmacy/evidence/{evidence.Id}",
+                photoUrl
             }
         });
     }
