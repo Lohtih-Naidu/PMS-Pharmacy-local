@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
+import { normalizeEmailDeliveryStatus } from '../../components/adminNotificationAlerts'
 import { LANGUAGES, setLanguage, useLanguage } from '../../i18n/language'
 import AdminLayout from './AdminLayout'
 import {
@@ -195,6 +196,7 @@ export default function Settings() {
   const [paymentFeedback, setPaymentFeedback] = useState('')
   const paymentSavingRef = useRef(false)
   const settingsSavingRef = useRef(false)
+  const testingEmailRef = useRef(false)
   
   const [settings, setSettings] = useState(getInitialSettings)
 
@@ -212,13 +214,13 @@ export default function Settings() {
     purchaseOrderEmail: true,
     stockTransferInApp: true,
     stockTransferEmail: true,
-    expiryWarningDays: 30,
+    expiryWarningDays: 7,
   })
   const [notifLoaded, setNotifLoaded] = useState(false)
   const [notifLoading, setNotifLoading] = useState(false)
   const [notifError, setNotifError] = useState('')
   const [testingEmail, setTestingEmail] = useState(false)
-  const [testEmailStatus, setTestEmailStatus] = useState('')
+  const [testEmailState, setTestEmailState] = useState(null)
 
   const [savedPharmacyLogo, setSavedPharmacyLogo] = useState(null)
   const [pendingPharmacyLogo, setPendingPharmacyLogo] = useState(null)
@@ -229,9 +231,10 @@ export default function Settings() {
   const pharmacyLogoInputRef = useRef(null)
   const pharmacyLogoUrlsRef = useRef({ saved: '', pending: '' })
 
+  // Resolve strictly from the authoritative backend Admin notification settings or authenticated Admin profile (never pharmacy contact email)
   const adminRecipientEmail = useMemo(
-    () => notifSettings.adminEmail || getAuthenticatedAdminEmail() || settings.email || '',
-    [notifSettings.adminEmail, settings.email]
+    () => notifSettings.adminEmail || getAuthenticatedAdminEmail() || '',
+    [notifSettings.adminEmail]
   )
 
   useEffect(() => {
@@ -434,6 +437,10 @@ export default function Settings() {
     try {
       const res = await getAdminNotificationSettings()
       const data = res?.data || res || {}
+      const rawWarningDays = Number(data.expiryWarningDays ?? data.ExpiryWarningDays)
+      const resolvedWarningDays = Number.isFinite(rawWarningDays) && rawWarningDays >= 1 && rawWarningDays <= 365
+        ? rawWarningDays
+        : 7
       setNotifSettings({
         adminEmail: data.adminEmail ?? data.AdminEmail ?? '',
         lowStockInApp: Boolean(data.lowStockInApp ?? data.LowStockInApp ?? true),
@@ -448,7 +455,7 @@ export default function Settings() {
         purchaseOrderEmail: Boolean(data.purchaseOrderEmail ?? data.PurchaseOrderEmail ?? true),
         stockTransferInApp: Boolean(data.stockTransferInApp ?? data.StockTransferInApp ?? true),
         stockTransferEmail: Boolean(data.stockTransferEmail ?? data.StockTransferEmail ?? true),
-        expiryWarningDays: Number(data.expiryWarningDays ?? data.ExpiryWarningDays ?? 30) || 30,
+        expiryWarningDays: resolvedWarningDays,
       })
       setNotifLoaded(true)
     } catch (error) {
@@ -467,38 +474,76 @@ export default function Settings() {
   }
 
   async function handleSendTestEmail() {
+    if (testingEmailRef.current || testingEmail || notifLoading) return
+    testingEmailRef.current = true
     setTestingEmail(true)
-    setTestEmailStatus('')
-    setSettingsFeedback({ type: '', message: '' })
+    setTestEmailState(normalizeEmailDeliveryStatus('Processing'))
+    setSettingsFeedback({ type: 'info', message: 'Processing – Sending test email request...' })
     try {
       const res = await sendAdminTestNotificationEmail()
-      if (res?.success === false) {
-        const failMsg = res?.message || 'Test email delivery failed.'
-        setTestEmailStatus('Failed')
-        setSettingsFeedback({ type: 'error', message: failMsg })
-        showToast(failMsg, 'error')
+      const payload = res?.data && typeof res.data === 'object' ? { ...res, ...res.data } : (res || {})
+      if (payload?.success === false) {
+        const failed = normalizeEmailDeliveryStatus('Failed')
+        const failMsg = payload?.message || failed.description
+        setTestEmailState(failed)
+        setSettingsFeedback({ type: 'error', message: `${failMsg} (Status: ${failed.label})` })
+        showToast(failMsg, 'error', 'Test Email Failed')
         return
       }
-      const deliveryStatus = String(res?.emailStatus || res?.EmailStatus || '').trim()
-      const lowerStatus = deliveryStatus.toLowerCase()
-      if (lowerStatus === 'failed' || lowerStatus === 'error') {
-        const failMsg = res?.message || 'Test email could not be delivered.'
-        setTestEmailStatus('Failed')
-        setSettingsFeedback({ type: 'error', message: failMsg })
-        showToast(failMsg, 'error')
+
+      const rawStatus = String(
+        payload?.emailStatus ??
+        payload?.EmailStatus ??
+        payload?.deliveryStatus ??
+        payload?.DeliveryStatus ??
+        payload?.status ??
+        ''
+      ).trim()
+      const statusInfo = normalizeEmailDeliveryStatus(rawStatus || 'Pending')
+      setTestEmailState(statusInfo)
+
+      const backendMsg = String(payload?.message || '').trim()
+      if (statusInfo.code === 'failed') {
+        const failMsg = backendMsg || statusInfo.description
+        setSettingsFeedback({ type: 'error', message: `${failMsg} (Status: ${statusInfo.label})` })
+        showToast(failMsg, 'error', 'Test Email Failed')
         return
       }
-      const resolvedLabel = lowerStatus === 'sent' ? 'Sent' : deliveryStatus === 'Pending' || lowerStatus === 'queued' ? 'Pending' : (deliveryStatus || 'Queued')
-      const msg = res?.message || (resolvedLabel === 'Sent' ? 'Test email sent successfully.' : 'Test email queued for delivery.')
-      setTestEmailStatus(resolvedLabel)
-      setSettingsFeedback({ type: 'success', message: `${msg} (Status: ${resolvedLabel})` })
-      showToast(msg)
+
+      if (statusInfo.code === 'pending' || statusInfo.code === 'unknown') {
+        const pendingMsg = backendMsg || 'Test email queued successfully.'
+        const detail = `${pendingMsg} (Status: ${statusInfo.label}) — ${statusInfo.description} Delivery has not been confirmed yet.`
+        setSettingsFeedback({ type: 'warning', message: detail })
+        showToast(`${pendingMsg} ${statusInfo.description}`, 'warning', `Status: ${statusInfo.label}`)
+        return
+      }
+
+      if (statusInfo.code === 'processing') {
+        const procMsg = backendMsg || statusInfo.description
+        setSettingsFeedback({ type: 'info', message: `${procMsg} (Status: ${statusInfo.label})` })
+        showToast(procMsg, 'info', 'Email Processing')
+        return
+      }
+
+      if (statusInfo.code === 'delivered') {
+        const deliveredMsg = backendMsg || 'Test email delivered successfully.'
+        setSettingsFeedback({ type: 'success', message: `${deliveredMsg} (Status: ${statusInfo.label}) — ${statusInfo.description}` })
+        showToast(deliveredMsg, 'success', 'Test Email Delivered')
+        return
+      }
+
+      // statusInfo.code === 'sent'
+      const sentMsg = backendMsg || statusInfo.description
+      setSettingsFeedback({ type: 'success', message: `${sentMsg} (Status: ${statusInfo.label}) — ${statusInfo.description}` })
+      showToast(sentMsg, 'success', 'Test Email Sent')
     } catch (error) {
+      const failed = normalizeEmailDeliveryStatus('Failed')
       const msg = error?.message || 'Failed to send test email.'
-      setTestEmailStatus('Failed')
-      setSettingsFeedback({ type: 'error', message: msg })
-      showToast(msg, 'error')
+      setTestEmailState(failed)
+      setSettingsFeedback({ type: 'error', message: `${msg} (Status: ${failed.label})` })
+      showToast(msg, 'error', 'Test Email Failed')
     } finally {
+      testingEmailRef.current = false
       setTestingEmail(false)
     }
   }
@@ -624,9 +669,13 @@ export default function Settings() {
       return
     }
     if (activeTab === 4) {
+      if (settingsSavingRef.current) return
+      settingsSavingRef.current = true
       setSaving(true)
       setSettingsFeedback({ type: '', message: '' })
       try {
+        const rawDays = Number(notifSettings.expiryWarningDays)
+        const savedWarningDays = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 7
         const res = await updateAdminNotificationSettings({
           lowStockInApp: Boolean(notifSettings.lowStockInApp),
           lowStockEmail: Boolean(notifSettings.lowStockEmail),
@@ -640,10 +689,15 @@ export default function Settings() {
           purchaseOrderEmail: Boolean(notifSettings.purchaseOrderEmail),
           stockTransferInApp: Boolean(notifSettings.stockTransferInApp),
           stockTransferEmail: Boolean(notifSettings.stockTransferEmail),
-          expiryWarningDays: Number(notifSettings.expiryWarningDays) || 30,
+          expiryWarningDays: savedWarningDays,
         })
         setNotifLoaded(true)
         setNotifError('')
+        await loadNotificationSettings()
+        try {
+          window.dispatchEvent(new CustomEvent('pms:notifications-updated', { detail: { role: 'pharmacyAdmin' } }))
+          window.dispatchEvent(new CustomEvent('pms:settings-updated', { detail: { expiryWarningDays: savedWarningDays } }))
+        } catch {}
         const msg = res?.message || 'Notification settings saved to the backend successfully.'
         setSettingsFeedback({ type: 'success', message: msg })
         showToast(msg)
@@ -652,6 +706,7 @@ export default function Settings() {
         setSettingsFeedback({ type: 'error', message: errorMessage })
         showToast(errorMessage, 'error')
       } finally {
+        settingsSavingRef.current = false
         setSaving(false)
       }
       return
@@ -1499,7 +1554,9 @@ export default function Settings() {
                   <div className="admin-notif-recipient-box">
                     <span className="admin-notif-meta-label">Registered Admin Notification Recipient</span>
                     <strong className="admin-notif-meta-value" translate="no">
-                      {adminRecipientEmail || 'No authenticated email available on this admin profile'}
+                      {notifLoading && !adminRecipientEmail
+                        ? 'Resolving registered admin email...'
+                        : adminRecipientEmail || 'No authenticated email available on this admin profile'}
                     </strong>
                     <small className="admin-notif-meta-hint">
                       Resolved from your authenticated Admin profile. Email alerts are delivered via the backend notification outbox.
@@ -1514,12 +1571,21 @@ export default function Settings() {
                         >
                           {testingEmail ? 'Sending Test Email...' : 'Send Test Email'}
                         </button>
-                        {testEmailStatus ? (
-                          <small className="admin-notif-meta-hint" role="status">
-                            Delivery status: <strong>{testEmailStatus}</strong>
-                          </small>
+                        {testEmailState?.label ? (
+                          <span
+                            className={`admin-notif-status-pill is-${testEmailState.code || 'unknown'}`}
+                            role="status"
+                            title={testEmailState.description}
+                          >
+                            Delivery status: <strong>{testEmailState.label}</strong>
+                          </span>
                         ) : null}
                       </div>
+                    ) : null}
+                    {testEmailState?.description ? (
+                      <small className="admin-notif-meta-hint" style={{ marginTop: '2px' }}>
+                        {testEmailState.description}
+                      </small>
                     ) : null}
                   </div>
 
@@ -1528,9 +1594,12 @@ export default function Settings() {
                       <label htmlFor="notif-expiry-horizon">Expiry Warning Period (Days) <span className="req-star">*</span></label>
                       <select
                         id="notif-expiry-horizon"
-                        value={['7', '15', '30', '60', '90'].includes(String(notifSettings.expiryWarningDays)) ? String(notifSettings.expiryWarningDays) : '30'}
+                        value={String(notifSettings.expiryWarningDays || 7)}
                         onChange={(e) => handleNotifChange('expiryWarningDays', Number(e.target.value))}
                       >
+                        {!['7', '15', '30', '60', '90'].includes(String(notifSettings.expiryWarningDays || 7)) && Number(notifSettings.expiryWarningDays) >= 1 ? (
+                          <option value={String(notifSettings.expiryWarningDays)}>{notifSettings.expiryWarningDays} Days</option>
+                        ) : null}
                         <option value="7">7 Days</option>
                         <option value="15">15 Days</option>
                         <option value="30">30 Days</option>
@@ -1556,7 +1625,18 @@ export default function Settings() {
                 ) : null}
 
                 {settingsFeedback.message ? (
-                  <div className={`admin-notif-banner ${settingsFeedback.type === 'error' ? 'is-error' : 'is-success'}`} role="status">
+                  <div
+                    className={`admin-notif-banner ${
+                      settingsFeedback.type === 'error'
+                        ? 'is-error'
+                        : settingsFeedback.type === 'warning'
+                        ? 'is-warning'
+                        : settingsFeedback.type === 'info'
+                        ? 'is-info'
+                        : 'is-success'
+                    }`}
+                    role={settingsFeedback.type === 'error' ? 'alert' : 'status'}
+                  >
                     <span>{settingsFeedback.message}</span>
                   </div>
                 ) : null}
@@ -1590,7 +1670,7 @@ export default function Settings() {
                     {
                       id: 'near-expiry',
                       title: 'Near Expiry Alerts',
-                      description: `Alert when active batches fall within the ${notifSettings.expiryWarningDays || 30}-day expiry warning period.`,
+                      description: `Alert when active batches fall within the ${notifSettings.expiryWarningDays || 7}-day expiry warning period.`,
                       inAppChecked: Boolean(notifSettings.nearExpiryInApp),
                       onInAppChange: (checked) => handleNotifChange('nearExpiryInApp', checked),
                       emailChecked: Boolean(notifSettings.nearExpiryEmail),

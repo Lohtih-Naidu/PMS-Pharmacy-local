@@ -3,55 +3,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import RowActions from '../../components/RowActions'
-import {
-  DEFAULT_EXPIRY_WARNING_DAYS,
-  classifyExpiry,
-  expiryDateIso,
-  formatDaysRemainingLabel,
-  recommendedExpiryAction,
-} from '../../components/expiryAlertModel'
+import { formatDaysRemainingLabel } from '../../components/expiryAlertModel'
 import {
   disposeInventoryBatch,
-  getAdminNotificationSettings,
-  getExpiredInventory,
-  getInventoryStockDetails,
-  getNearExpiryInventoryDetails,
-  getPharmacySettings,
   listPharmacyBranches,
   quarantineInventoryBatch,
 } from '../../config/api'
+import {
+  fetchExpiryAlertsSnapshot,
+  summarizeExpiryAlerts,
+  unwrapExpiryArray as unwrapArray,
+} from './expiryAlertsUtils'
 import AdminLayout from './AdminLayout'
 import './ExpiryAlerts.css'
-
-function unwrapArray(response) {
-  if (Array.isArray(response)) return response
-  if (Array.isArray(response?.data)) return response.data
-  if (Array.isArray(response?.data?.items)) return response.data.items
-  if (Array.isArray(response?.items)) return response.items
-  if (Array.isArray(response?.results)) return response.results
-  return []
-}
-
-function readTenantContext() {
-  try {
-    const assignment = JSON.parse(sessionStorage.getItem('pharmacyAdminAssignment') || localStorage.getItem('pharmacyAdminAssignment') || '{}')
-    return {
-      pharmacyName:
-        assignment?.pharmacyName ||
-        assignment?.pharmacy?.name ||
-        sessionStorage.getItem('workingPharmacyName') ||
-        localStorage.getItem('workingPharmacyName') ||
-        'Assigned Pharmacy',
-      branchName:
-        assignment?.branchName ||
-        assignment?.branchLocation ||
-        assignment?.branch?.name ||
-        'Main Branch',
-    }
-  } catch {
-    return { pharmacyName: 'Assigned Pharmacy', branchName: 'Main Branch' }
-  }
-}
 
 function formatMoney(value) {
   if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '—'
@@ -133,159 +97,16 @@ export default function ExpiryAlerts() {
     setLoading(true)
     setLoadError('')
     try {
-      const tenant = readTenantContext()
-      const [settingsRes, notifSettingsRes] = await Promise.all([
-        getPharmacySettings({ strictBackend: true, cache: 'no-store', signal }).catch(() => null),
-        getAdminNotificationSettings({ cache: 'no-store', signal }).catch(() => null),
-      ])
-      if (signal.aborted) return
-      const settings = settingsRes?.settings || settingsRes?.data?.settings || {}
-      const notifData = notifSettingsRes?.data || notifSettingsRes || {}
-      const configuredDays = Number(
-        notifData?.expiryWarningDays ??
-        notifData?.ExpiryWarningDays ??
-        settings?.expiryAlertHorizonDays ??
-        settings?.ExpiryAlertHorizonDays ??
-        settings?.expiryAlertDays
-      )
-      const horizon = Number.isFinite(configuredDays) && configuredDays > 0 ? configuredDays : DEFAULT_EXPIRY_WARNING_DAYS
-      setExpiryHorizonDays(horizon)
-
-      const resolvedPharmacy = settings?.pharmacyName || tenant.pharmacyName
-      const resolvedBranch = settings?.branchLocation || tenant.branchName
-
-      const [expiredRes, nearRes, stockDetailsRes, branchesRes] = await Promise.allSettled([
-        getExpiredInventory({ authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
-        getNearExpiryInventoryDetails({ days: Math.max(horizon, 30) }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
-        getInventoryStockDetails({ pageNumber: 1, pageSize: 100 }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal }),
+      const [snapshot, branchesRes] = await Promise.all([
+        fetchExpiryAlertsSnapshot({ signal }),
         listPharmacyBranches().catch(() => null),
       ])
 
-      if (signal.aborted) return
+      if (signal.aborted || !snapshot) return
 
-      const branchList = branchesRes.status === 'fulfilled' ? unwrapArray(branchesRes.value) : []
-      setBranches(branchList)
-
-      const stockRows = stockDetailsRes.status === 'fulfilled' ? unwrapArray(stockDetailsRes.value) : []
-      const totalStockPages = Number(stockDetailsRes.status === 'fulfilled' ? (stockDetailsRes.value?.pagination?.totalPages ?? stockDetailsRes.value?.Pagination?.TotalPages ?? 1) : 1)
-      if (totalStockPages > 1) {
-        const extraPages = await Promise.allSettled(
-          Array.from({ length: Math.min(totalStockPages, 10) - 1 }, (_, i) =>
-            getInventoryStockDetails({ pageNumber: i + 2, pageSize: 100 }, { authRole: 'pharmacyAdmin', cache: 'no-store', signal })
-          )
-        )
-        for (const pRes of extraPages) {
-          if (pRes.status === 'fulfilled') stockRows.push(...unwrapArray(pRes.value))
-        }
-      }
-      const batchMetadataByKey = new Map()
-      const medCodeById = new Map()
-
-      for (const med of stockRows) {
-        const medId = String(med?.medicineId ?? med?.MedicineId ?? '')
-        const medCode = med?.medicineCode ?? med?.MedicineCode ?? ''
-        if (medId && medCode) medCodeById.set(medId, medCode)
-
-        const medBatches = Array.isArray(med?.batches || med?.Batches) ? (med.batches || med.Batches) : []
-        for (const batch of medBatches) {
-          const bId = batch?.batchId ?? batch?.BatchId ?? batch?.id ?? batch?.Id
-          const bNo = String(batch?.batchNumber ?? batch?.BatchNumber ?? '').trim()
-          const enriched = {
-            medicineId: med?.medicineId ?? med?.MedicineId ?? null,
-            medicineCode: medCode,
-            medicineName: med?.medicineName ?? med?.MedicineName ?? '',
-            batchId: bId,
-            batchNumber: bNo,
-            manufactureDate: expiryDateIso(batch?.manufactureDate ?? batch?.ManufactureDate ?? ''),
-            expiryDate: expiryDateIso(batch),
-            purchasePrice: batch?.purchasePrice ?? batch?.PurchasePrice ?? null,
-            availableQuantity: batch?.availablePieces ?? batch?.AvailablePieces ?? batch?.remainingQuantity ?? batch?.RemainingQuantity ?? null,
-            isQuarantined: Boolean(batch?.isQuarantined ?? batch?.IsQuarantined),
-            expiryStatus: batch?.expiryStatus ?? batch?.ExpiryStatus ?? '',
-          }
-          if (bId != null) batchMetadataByKey.set(`id:${bId}`, enriched)
-          if (medId && bNo) batchMetadataByKey.set(`med:${medId}|${bNo.toLowerCase()}`, enriched)
-        }
-      }
-
-      const rawRecords = [
-        ...(expiredRes.status === 'fulfilled' ? unwrapArray(expiredRes.value) : []),
-        ...(nearRes.status === 'fulfilled' ? unwrapArray(nearRes.value) : []),
-      ]
-
-      if (expiredRes.status === 'rejected' && nearRes.status === 'rejected' && stockDetailsRes.status === 'rejected') {
-        throw expiredRes.reason || nearRes.reason || new Error('Unable to fetch expiry alerts from the backend.')
-      }
-
-      // Include any expired/near-expiry active batches discovered in stock-details if missing from summary routes
-      for (const meta of batchMetadataByKey.values()) {
-        const cls = classifyExpiry({ ...meta, daysLeft: null }, { warningDays: horizon })
-        if ((meta.availableQuantity ?? 0) > 0 && (cls.isExpired || cls.isExpiringSoon || cls.isExpiringToday)) {
-          rawRecords.push(meta)
-        }
-      }
-
-      const deduped = new Map()
-      for (const raw of rawRecords) {
-        const bId = raw?.id ?? raw?.Id ?? raw?.batchId ?? raw?.BatchId ?? null
-        const medId = raw?.medicineId ?? raw?.MedicineId ?? null
-        const batchNo = String(raw?.batchNumber ?? raw?.BatchNumber ?? raw?.batchNo ?? '').trim()
-        const meta =
-          (bId != null ? batchMetadataByKey.get(`id:${bId}`) : null) ||
-          (medId != null && batchNo ? batchMetadataByKey.get(`med:${medId}|${batchNo.toLowerCase()}`) : null) ||
-          null
-
-        const merged = { ...raw, ...meta }
-        const qty = Number(merged?.remainingQuantity ?? merged?.RemainingQuantity ?? merged?.availablePieces ?? merged?.AvailablePieces ?? merged?.quantity ?? merged?.Quantity ?? 0)
-        if (!Number.isFinite(qty) || qty <= 0) continue
-
-        const expIso = expiryDateIso(merged)
-        const cls = classifyExpiry({ ...merged, daysLeft: null, expiryDate: expIso }, { warningDays: horizon })
-        if (cls.isValid || cls.isMissing) continue
-
-        const dedupeKey = bId != null ? `id:${bId}` : `med:${medId || merged.medicineName}|${batchNo || expIso}`
-        if (deduped.has(dedupeKey)) continue
-
-        const purchasePriceRaw = merged?.purchasePrice ?? merged?.PurchasePrice ?? meta?.purchasePrice ?? null
-        const purchasePrice = purchasePriceRaw !== null && purchasePriceRaw !== '' && Number.isFinite(Number(purchasePriceRaw))
-          ? Number(purchasePriceRaw)
-          : null
-        const affectedValue = purchasePrice !== null ? Math.round(qty * purchasePrice * 100) / 100 : null
-
-        const normalized = {
-          key: dedupeKey,
-          batchId: bId ?? meta?.batchId ?? null,
-          medicineId: medId,
-          medicineName: merged?.medicineName ?? merged?.MedicineName ?? merged?.name ?? 'Medicine',
-          medicineCode: merged?.medicineCode ?? merged?.MedicineCode ?? medCodeById.get(String(medId || '')) ?? '—',
-          batchNumber: batchNo || '—',
-          pharmacyName: merged?.pharmacyName ?? merged?.PharmacyName ?? resolvedPharmacy,
-          branchName: merged?.branchName ?? merged?.BranchName ?? resolvedBranch,
-          manufactureDate: expiryDateIso(merged?.manufactureDate ?? merged?.ManufactureDate ?? meta?.manufactureDate ?? '') || '—',
-          expiryDate: expIso || '—',
-          availableQuantity: qty,
-          daysLeft: cls.daysLeft,
-          purchasePrice,
-          affectedValue,
-          isQuarantined: Boolean(merged?.isQuarantined ?? merged?.IsQuarantined),
-          statusCode: cls.code,
-          statusLabel: cls.label,
-          statusTone: cls.tone,
-          recommendedAction: recommendedExpiryAction({
-            daysRemaining: cls.daysLeft,
-            isQuarantined: Boolean(merged?.isQuarantined ?? merged?.IsQuarantined),
-            quantity: qty,
-          }),
-        }
-        deduped.set(dedupeKey, normalized)
-      }
-
-      const sorted = Array.from(deduped.values()).sort((a, b) => {
-        const da = a.daysLeft ?? 9999
-        const db = b.daysLeft ?? 9999
-        return da - db
-      })
-      setAlerts(sorted)
+      setExpiryHorizonDays(snapshot.expiryHorizonDays)
+      setBranches(branchesRes ? unwrapArray(branchesRes) : [])
+      setAlerts(snapshot.alerts)
     } catch (error) {
       if (signal.aborted || error?.name === 'AbortError' || error?.name === 'CanceledError') return
       setLoadError(error?.message || 'Unable to load expiry alerts.')
@@ -311,6 +132,11 @@ export default function ExpiryAlerts() {
     }
     window.addEventListener('pms:medicines-updated', onSync)
     window.addEventListener('pms:stock-updated', onSync)
+    window.addEventListener('pms:notifications-updated', onSync)
+    window.addEventListener('pms:settings-updated', onSync)
+    window.addEventListener('pms:pharmacy-settings-updated', onSync)
+    window.addEventListener('pms:branches-updated', onSync)
+    window.addEventListener('pms:tenant-updated', onSync)
     window.addEventListener('storage', onStorage)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
@@ -318,6 +144,11 @@ export default function ExpiryAlerts() {
       abortRef.current?.abort()
       window.removeEventListener('pms:medicines-updated', onSync)
       window.removeEventListener('pms:stock-updated', onSync)
+      window.removeEventListener('pms:notifications-updated', onSync)
+      window.removeEventListener('pms:settings-updated', onSync)
+      window.removeEventListener('pms:pharmacy-settings-updated', onSync)
+      window.removeEventListener('pms:branches-updated', onSync)
+      window.removeEventListener('pms:tenant-updated', onSync)
       window.removeEventListener('storage', onStorage)
       document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -378,13 +209,10 @@ export default function ExpiryAlerts() {
     return Array.from(set).sort()
   }, [alerts, branches])
 
-  const counts = useMemo(() => ({
-    total: alerts.length,
-    expired: alerts.filter((a) => a.daysLeft !== null && a.daysLeft < 0).length,
-    today: alerts.filter((a) => a.daysLeft === 0).length,
-    within7: alerts.filter((a) => a.daysLeft !== null && a.daysLeft >= 0 && a.daysLeft <= 7).length,
-    withinHorizon: alerts.filter((a) => a.daysLeft !== null && a.daysLeft >= 0 && a.daysLeft <= expiryHorizonDays).length,
-  }), [alerts, expiryHorizonDays])
+  const counts = useMemo(
+    () => summarizeExpiryAlerts(alerts, expiryHorizonDays),
+    [alerts, expiryHorizonDays]
+  )
 
   const filteredItems = useMemo(() => {
     const medQ = medicineFilter.trim().toLowerCase()

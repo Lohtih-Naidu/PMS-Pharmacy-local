@@ -56,17 +56,81 @@ function computeDaysLeft(rawDate, explicitDaysLeft) {
   return Math.round((exp.getTime() - today.getTime()) / 86400000)
 }
 
+export function normalizeEmailDeliveryStatus(rawStatus = '') {
+  const text = String(rawStatus ?? '').trim()
+  const lower = text.toLowerCase()
+  if (!text) {
+    return { code: '', label: '', description: '', bannerType: '', toastType: 'info' }
+  }
+  if (lower === 'delivered') {
+    return {
+      code: 'delivered',
+      label: 'Delivered',
+      description: 'Email delivery was confirmed.',
+      bannerType: 'success',
+      toastType: 'success',
+    }
+  }
+  if (lower === 'sent' || lower === 'accepted' || lower.includes('provider')) {
+    return {
+      code: 'sent',
+      label: 'Sent',
+      description: 'Email provider accepted the email successfully.',
+      bannerType: 'success',
+      toastType: 'success',
+    }
+  }
+  if (lower === 'processing' || lower === 'sending' || lower === 'in_progress' || lower === 'in-progress') {
+    return {
+      code: 'processing',
+      label: 'Processing',
+      description: 'Email is being processed.',
+      bannerType: 'info',
+      toastType: 'info',
+    }
+  }
+  if (lower === 'failed' || lower === 'error' || lower === 'deadletter' || lower === 'dead_letter' || lower === 'bounced' || lower === 'rejected') {
+    return {
+      code: 'failed',
+      label: 'Failed',
+      description: 'Email delivery attempt failed.',
+      bannerType: 'error',
+      toastType: 'error',
+    }
+  }
+  if (lower === 'disabled' || lower === 'off') {
+    return {
+      code: 'disabled',
+      label: 'Disabled',
+      description: 'Email notifications are disabled.',
+      bannerType: 'info',
+      toastType: 'info',
+    }
+  }
+  if (lower === 'pending' || lower === 'queued' || lower === 'waiting') {
+    return {
+      code: 'pending',
+      label: 'Pending',
+      description: 'Email is waiting for processing.',
+      bannerType: 'warning',
+      toastType: 'warning',
+    }
+  }
+  return {
+    code: 'unknown',
+    label: text,
+    description: 'Email delivery has not been confirmed yet.',
+    bannerType: 'warning',
+    toastType: 'warning',
+  }
+}
+
 export function resolveEmailDeliveryLabel(item = {}) {
   const raw = item.emailDeliveryStatus ?? item.EmailDeliveryStatus ?? item.emailStatus ?? item.EmailStatus ?? item.outboxStatus ?? item.OutboxStatus ?? ''
-  const text = String(raw || '').trim()
-  if (!text) return ''
-  const lower = text.toLowerCase()
-  if (lower === 'delivered') return 'Delivered'
-  if (lower === 'sent' || lower.includes('provider')) return 'Sent to email provider'
-  if (lower === 'failed' || lower === 'error') return 'Failed'
-  if (lower === 'disabled' || lower === 'off') return 'Disabled'
-  if (lower === 'pending' || lower === 'queued') return 'Pending'
-  return text
+  const normalized = normalizeEmailDeliveryStatus(raw)
+  if (!normalized.code) return ''
+  if (normalized.code === 'sent') return 'Sent to email provider'
+  return normalized.label
 }
 
 export function inferBackendNotificationMeta(item = {}, rawItem = {}) {
