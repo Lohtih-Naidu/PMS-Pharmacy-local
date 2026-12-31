@@ -15,6 +15,7 @@ import {
 import AdminLayout from './AdminLayout'
 import DashboardGreetingCard from '../../components/DashboardGreetingCard'
 import { buildMainBranchRecord, countDisplayBranches } from './branchUtils'
+import { EMPTY_EXPIRY_COUNTS, fetchExpiryAlertsSnapshot } from './expiryAlertsUtils'
 
 function parseFlexibleDate(raw) {
   if (!raw) return null
@@ -150,6 +151,8 @@ function AdminDashboard() {
   const [paymentsList, setPaymentsList] = useState([])
   const [branchesList, setBranchesList] = useState([])
   const [branchesLoaded, setBranchesLoaded] = useState(false)
+  const [expirySummary, setExpirySummary] = useState(EMPTY_EXPIRY_COUNTS)
+  const [expiryAlertsLoaded, setExpiryAlertsLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [salesFilter, setSalesFilter] = useState('7d')
   const [dashboardError, setDashboardError] = useState('')
@@ -200,6 +203,8 @@ function AdminDashboard() {
         setPaymentsList([])
         setBranchesList([])
         setBranchesLoaded(true)
+        setExpirySummary(EMPTY_EXPIRY_COUNTS)
+        setExpiryAlertsLoaded(true)
         setLoading(false)
       }
       return
@@ -207,14 +212,15 @@ function AdminDashboard() {
 
     setLoading(true)
 
-    // Stage 1: Fast metrics and branch overview with independent controllers
+    // Stage 1: Fast metrics, branch overview, and expiry alerts (matching the Expiry Alerts page source of truth)
     const pDash = getPharmacyAdminDashboard({ range: 'today' }, { signal: getChildSignal('dashboard'), timeout: 15000 })
     const pBranch = listPharmacyBranches(
       {},
       { signal: getChildSignal('branches'), timeout: 15000, ...(forceBranches ? { force: true } : {}) }
     )
+    const pExpiry = fetchExpiryAlertsSnapshot({ signal: getChildSignal('expiryAlerts') })
 
-    Promise.allSettled([pDash, pBranch]).then(([dashRes, branchRes]) => {
+    Promise.allSettled([pDash, pBranch, pExpiry]).then(([dashRes, branchRes, expiryRes]) => {
       if (currentRequestId !== dashboardRequest.current) return
       if (dashRes.status === 'fulfilled') setDashboard(unwrap(dashRes.value))
       if (branchRes.status === 'fulfilled') {
@@ -222,6 +228,13 @@ function AdminDashboard() {
         setBranchesLoaded(true)
       } else if (!isAbortError(branchRes.reason)) {
         setBranchesLoaded(true)
+      }
+      if (expiryRes.status === 'fulfilled' && expiryRes.value) {
+        setExpirySummary(expiryRes.value.counts)
+        setExpiryAlertsLoaded(true)
+      } else if (expiryRes.status === 'rejected' && !isAbortError(expiryRes.reason)) {
+        setExpirySummary(EMPTY_EXPIRY_COUNTS)
+        setExpiryAlertsLoaded(true)
       }
     })
 
@@ -273,10 +286,10 @@ function AdminDashboard() {
       })
       .catch(() => { controllersRef.current.delete('payments') })
 
-    Promise.allSettled([pDash, pBranch, pMed, pInv, pBills, pDaily, pPay])
+    Promise.allSettled([pDash, pBranch, pExpiry, pMed, pInv, pBills, pDaily, pPay])
       .then((results) => {
         if (currentRequestId !== dashboardRequest.current) return
-        const [dashRes, branchRes, medRes, invRes, billsRes, dailyRes, payRes] = results
+        const [dashRes, branchRes, expiryRes, medRes, invRes, billsRes, dailyRes, payRes] = results
         const rejections = results.filter((r) => r.status === 'rejected')
         const realRejections = rejections.filter((r) => !isAbortError(r.reason))
 
@@ -306,6 +319,13 @@ function AdminDashboard() {
         } else if (!isAbortError(branchRes.reason)) {
           setBranchesLoaded(true)
         }
+        if (expiryRes.status === 'fulfilled' && expiryRes.value) {
+          setExpirySummary(expiryRes.value.counts)
+          setExpiryAlertsLoaded(true)
+        } else if (expiryRes.status === 'rejected' && !isAbortError(expiryRes.reason)) {
+          setExpirySummary(EMPTY_EXPIRY_COUNTS)
+          setExpiryAlertsLoaded(true)
+        }
       })
       .finally(() => {
         if (currentRequestId === dashboardRequest.current) {
@@ -322,7 +342,7 @@ function AdminDashboard() {
     let syncTimeout = null
     function handleDashboardSync(e) {
       if (!isMounted) return
-      if (e?.type === 'storage' && e?.key && !['workingPharmacyId', 'workingBranchId', 'pharmacyAdminAssignment', 'pharmacyAdminUser'].includes(e.key)) {
+      if (e?.type === 'storage' && e?.key && !['pms:inventory-sync-ts', 'workingPharmacyId', 'workingBranchId', 'pharmacyAdminAssignment', 'pharmacyAdminUser'].includes(e.key)) {
         return
       }
       const forceBranches = e?.type === 'pms:branches-updated' || e?.type === 'pms:tenant-updated' || e?.type === 'storage'
@@ -341,6 +361,9 @@ function AdminDashboard() {
     document.addEventListener('visibilitychange', refreshVisibleDashboard)
     window.addEventListener('pms:medicines-updated', handleDashboardSync)
     window.addEventListener('pms:stock-updated', handleDashboardSync)
+    window.addEventListener('pms:notifications-updated', handleDashboardSync)
+    window.addEventListener('pms:settings-updated', handleDashboardSync)
+    window.addEventListener('pms:pharmacy-settings-updated', handleDashboardSync)
     window.addEventListener('pms:purchase-orders-updated', handleDashboardSync)
     window.addEventListener('pms:branches-updated', handleDashboardSync)
     window.addEventListener('pms:tenant-updated', handleDashboardSync)
@@ -362,6 +385,9 @@ function AdminDashboard() {
       controllersRef.current.clear()
       window.removeEventListener('pms:medicines-updated', handleDashboardSync)
       window.removeEventListener('pms:stock-updated', handleDashboardSync)
+      window.removeEventListener('pms:notifications-updated', handleDashboardSync)
+      window.removeEventListener('pms:settings-updated', handleDashboardSync)
+      window.removeEventListener('pms:pharmacy-settings-updated', handleDashboardSync)
       window.removeEventListener('pms:purchase-orders-updated', handleDashboardSync)
       window.removeEventListener('pms:branches-updated', handleDashboardSync)
       window.removeEventListener('pms:tenant-updated', handleDashboardSync)
@@ -536,23 +562,6 @@ function AdminDashboard() {
       return qty > 0 && qty <= reorder
     }).length
 
-    const now = Date.now()
-    const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000
-    const computedExpiryAlerts = effectiveStock.filter((item) => {
-      if (item?.daysLeft !== undefined && item?.daysLeft !== null && item?.daysLeft !== '') {
-        return Number(item.daysLeft) <= 90
-      }
-      const rawDate = item?.expiryDate || item?.ExpiryDate || item?.expiry || item?.expiresAt || item?.batch?.expiryDate
-      if (!rawDate || rawDate === '-') return false
-      const expDate = parseFlexibleDate(rawDate)
-      if (!expDate) return false
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      expDate.setHours(0, 0, 0, 0)
-      const daysDiff = Math.round((expDate.getTime() - today.getTime()) / 86400000)
-      return daysDiff <= 90
-    }).length
-
     // Calculate total sales from pharmacist billing, dispensing, and daily reports
     const dashSalesNum = Number(pick(source, ['todaySales', 'salesToday', 'dailySales', 'totalSales', 'totalRevenue', 'todayRevenue', 'revenue', 'sales'], 0)) || 0
     const billsTotal = billsList.reduce((acc, b) => {
@@ -575,9 +584,9 @@ function AdminDashboard() {
     const totalSalesValue = Math.max(dashSalesNum, billsTotal, paymentsTotal, dailyTotal, localSales)
 
     const rawLowStock = Number(pick(source, ['lowStock', 'lowStockCount', 'lowStockMedicines'], 0)) || 0
-    const rawExpiryAlerts = Number(pick(source, ['expiryAlerts', 'expiryAlertsCount', 'nearExpiryCount'], 0)) || 0
     const lowStock = Math.max(rawLowStock, computedLowStock)
-    const expiryAlerts = Math.max(rawExpiryAlerts, computedExpiryAlerts)
+    // Expiry Alerts count comes from the exact same batch-level expiry loader and warning horizon as the Expiry Alerts page
+    const expiryAlerts = expirySummary.total
 
     // Compute total unique branches using the exact same resolution rules as the Branches page
     const activePharmacyId = String(sessionStorage.getItem('workingPharmacyId') || localStorage.getItem('workingPharmacyId') || '')
@@ -687,7 +696,7 @@ function AdminDashboard() {
       recentStock: effectiveStock,
       reports: list(dashboard, ['reports', 'recentReports', 'activities']),
     }
-  }, [dashboard, inventoryList, medicinesList, billsList, dailySalesData, paymentsList, branchesList])
+  }, [dashboard, inventoryList, medicinesList, billsList, dailySalesData, paymentsList, branchesList, expirySummary])
 
   const salesSeries = useMemo(() => {
     const dayCount = salesFilter === 'today' ? 1 : salesFilter === '30d' ? 30 : 7
@@ -821,6 +830,8 @@ function AdminDashboard() {
               <strong className="stat-card-val">
                 {card.id === 'branches'
                   ? (!branchesLoaded && loading ? '—' : card.val)
+                  : card.id === 'expiryAlerts'
+                  ? (!expiryAlertsLoaded && loading ? '—' : card.val)
                   : (loading && !dashboard ? '—' : card.val)}
               </strong>
               <label>{card.label}</label>

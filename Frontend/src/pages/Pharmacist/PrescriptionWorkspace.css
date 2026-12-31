@@ -66,7 +66,7 @@
 .rx-workspace .rx-stock-table { min-width: 860px; }
 .rx-workspace .rx-stock-table th, .rx-workspace .rx-stock-table td { vertical-align: middle; }
 .rx-workspace .rx-stock-table td.rx-stock-cell { width: 120px; min-width: 110px; text-align: center; }
-.rx-workspace .rx-stock-table td.rx-add-stock-cell { width: 140px; min-width: 128px; }
+.rx-workspace .rx-stock-table td.rx-add-stock-cell { width: 156px; min-width: 144px; }
 .rx-workspace .rx-stock-table td.rx-unit-price-cell { width: 120px; min-width: 110px; }
 .rx-stock-badge {
   display: inline-flex;
