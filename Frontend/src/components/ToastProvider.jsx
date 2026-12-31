@@ -52,10 +52,10 @@ function ToastProvider({ children }) {
         {toasts.map((toast) => (
           <div className={`toast toast-${toast.type}`} key={toast.id}>
             <span className="toast-icon" aria-hidden="true">
-              {toast.type === 'error' ? '!' : '✓'}
+              {toast.type === 'error' || toast.type === 'warning' ? '!' : toast.type === 'info' ? 'i' : '✓'}
             </span>
             <div className="toast-copy">
-              <span>{toast.title || (toast.type === 'error' ? 'Error' : 'Success')}</span>
+              <span>{toast.title || (toast.type === 'error' ? 'Error' : toast.type === 'warning' ? 'Pending' : toast.type === 'info' ? 'Info' : 'Success')}</span>
               <p>{toast.message}</p>
             </div>
             <button type="button" onClick={() => removeToast(toast.id)} aria-label="Close message">
