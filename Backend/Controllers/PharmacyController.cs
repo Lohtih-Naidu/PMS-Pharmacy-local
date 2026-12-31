@@ -372,10 +372,28 @@ public class PharmacyController : PharmacyApiControllerBase
                         idempotencyKey,
                         HttpContext.TraceIdentifier);
 
+            var requestedItemIds = dto.Medicines.Select(m => m.PrescriptionItemId).Distinct().ToList();
+            var dispensedItems = await _db.PrescriptionItems
+                .AsNoTracking()
+                .Where(pi => pi.PrescriptionId == dto.PrescriptionId && requestedItemIds.Contains(pi.Id))
+                .Select(pi => new
+                {
+                    pi.Id,
+                    pi.MedicineId,
+                    pi.DispensedQuantity,
+                    RemainingStock = _db.Inventories
+                        .Where(inv => inv.PharmacyId == PharmacyId && inv.BranchId == BranchId && inv.MedicineId == pi.MedicineId)
+                        .Select(inv => (int?)inv.AvailableStock)
+                        .FirstOrDefault() ?? 0
+                })
+                .ToListAsync();
+
             return Ok(new
             {
                 Success = true,
-                Message = result
+                Message = result,
+                RemainingStock = dispensedItems.Count == 1 ? dispensedItems[0].RemainingStock : (int?)null,
+                Items = dispensedItems
             });
         }
         catch (PharmacyOperationException ex)

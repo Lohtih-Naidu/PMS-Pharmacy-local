@@ -137,7 +137,7 @@ public class MedicineController : PharmacyApiControllerBase
 
     [HttpGet]
     [Authorize(Roles = "PharmacyAdmin,Pharmacist")]
-    public async Task<IActionResult> GetAllMedicines([FromQuery] int? branchId = null)
+    public async Task<IActionResult> GetAllMedicines([FromQuery] int? branchId = null, [FromQuery] int? pharmacyId = null)
     {
         var permissionError =
             await CheckMedicinePermission(
@@ -145,6 +145,9 @@ public class MedicineController : PharmacyApiControllerBase
 
         if (permissionError != null)
             return permissionError;
+
+        if (pharmacyId.HasValue && pharmacyId.Value != PharmacyId)
+            return StatusCode(403, new { Success = false, Message = "You cannot view medicines for another pharmacy." });
 
         // Public branch IDs restart at 1 within each pharmacy. Transactional
         // medicine/stock records use the internal Branch.Id.

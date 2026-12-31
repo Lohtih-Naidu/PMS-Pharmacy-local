@@ -88,6 +88,7 @@ public DbSet<Branch> Branches { get; set; }
     public DbSet<StockAdjustment> StockAdjustments { get; set; }
 
     public DbSet<StockTransfer> StockTransfers { get; set; }
+    public DbSet<WelcomeEmailLog> WelcomeEmailLogs { get; set; }
 
     public DbSet<PharmacyAlert> PharmacyAlerts { get; set; }
 
