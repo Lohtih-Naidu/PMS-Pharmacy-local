@@ -42,40 +42,86 @@ public sealed class PharmacyMasterController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    public async Task<IActionResult> Update(int id, [FromBody] UpdatePharmacyMasterDto dto)
+    public async Task<IActionResult> Update(int id, [FromBody] UpdatePharmacyDto dto, CancellationToken ct = default)
     {
-        var pharmacy = await _db.Pharmacies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted);
+        if (id <= 0)
+            return BadRequest(new { Success = false, Message = "A valid pharmacy ID is required." });
+
+        var trimmedName = dto.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedName) || trimmedName.Length < 2)
+            return BadRequest(new { Success = false, Message = "Pharmacy name must be at least 2 characters." });
+
+        var pharmacy = await _db.Pharmacies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
         if (pharmacy == null)
             return NotFound(new { Success = false, Message = "Pharmacy was not found." });
 
-        if (!string.IsNullOrWhiteSpace(dto.Name)) pharmacy.Name = dto.Name.Trim();
-        if (dto.Phone != null) pharmacy.Phone = dto.Phone.Trim();
-        if (dto.Email != null) pharmacy.Email = dto.Email.Trim();
-        if (dto.Address != null) pharmacy.Address = dto.Address.Trim();
-        if (dto.City != null) pharmacy.City = dto.City.Trim();
-        if (dto.District != null) pharmacy.District = dto.District.Trim();
-        if (dto.State != null) pharmacy.State = dto.State.Trim();
-        if (dto.Country != null) pharmacy.Country = dto.Country.Trim();
-        if (dto.PostalCode != null) pharmacy.PostalCode = dto.PostalCode.Trim();
-        if (dto.IsActive.HasValue) pharmacy.IsActive = dto.IsActive.Value;
+        var normalizedName = trimmedName.ToLowerInvariant();
+        var duplicateExists = await _db.Pharmacies.AsNoTracking()
+            .AnyAsync(p => p.Id != id && !p.IsDeleted && p.Name.ToLower() == normalizedName, ct);
+        if (duplicateExists)
+            return Conflict(new { Success = false, Message = $"A pharmacy named '{trimmedName}' already exists." });
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+
+        pharmacy.Name = trimmedName;
+        pharmacy.Phone = dto.Phone?.Trim();
+        pharmacy.Email = dto.Email?.Trim();
+        pharmacy.Address = dto.Address?.Trim();
+        pharmacy.City = dto.City?.Trim();
+        pharmacy.District = dto.District?.Trim();
+        pharmacy.State = dto.State?.Trim();
+        pharmacy.Country = dto.Country?.Trim();
+        pharmacy.PostalCode = dto.PostalCode?.Trim();
+        pharmacy.IsActive = dto.IsActive;
         pharmacy.UpdatedAt = DateTime.UtcNow;
 
-        await _db.SaveChangesAsync();
-        return Ok(new { Success = true, Message = "Pharmacy updated.", Pharmacy = new { pharmacy.Id, pharmacy.Name, pharmacy.IsActive } });
-    }
+        var mainBranch = await _db.Branches
+            .FirstOrDefaultAsync(b => b.PharmacyId == id && b.IsMainBranch, ct);
+        if (mainBranch != null)
+        {
+            mainBranch.Phone = pharmacy.Phone;
+            mainBranch.Email = pharmacy.Email;
+            mainBranch.Address = pharmacy.Address;
+            mainBranch.City = pharmacy.City;
+            mainBranch.District = pharmacy.District;
+            mainBranch.State = pharmacy.State;
+            mainBranch.Country = pharmacy.Country;
+            mainBranch.PostalCode = pharmacy.PostalCode;
+            mainBranch.UpdatedAt = DateTime.UtcNow;
+        }
 
-    public sealed class UpdatePharmacyMasterDto
-    {
-        public string? Name { get; set; }
-        public string? Phone { get; set; }
-        public string? Email { get; set; }
-        public string? Address { get; set; }
-        public string? City { get; set; }
-        public string? District { get; set; }
-        public string? State { get; set; }
-        public string? Country { get; set; }
-        public string? PostalCode { get; set; }
-        public bool? IsActive { get; set; }
+        var branchSettings = await _db.PharmacyBranchSettings
+            .Where(s => s.PharmacyId == id)
+            .ToListAsync(ct);
+        foreach (var setting in branchSettings)
+        {
+            setting.PharmacyName = pharmacy.Name;
+            setting.UpdatedAt = DateTime.UtcNow;
+        }
+
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return Ok(new
+        {
+            Success = true,
+            Message = "Pharmacy updated.",
+            Pharmacy = new
+            {
+                pharmacy.Id,
+                pharmacy.Name,
+                pharmacy.Phone,
+                pharmacy.Email,
+                pharmacy.Address,
+                pharmacy.City,
+                pharmacy.District,
+                pharmacy.State,
+                pharmacy.Country,
+                pharmacy.PostalCode,
+                pharmacy.IsActive,
+                pharmacy.UpdatedAt
+            }
+        });
     }
 
     // Pharmacy activation/deactivation is owned by PharmacyAdmin only.
