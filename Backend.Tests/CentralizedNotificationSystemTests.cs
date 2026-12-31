@@ -362,4 +362,47 @@ public class CentralizedNotificationSystemTests
         var adminUnread = ToJson(Assert.IsType<OkObjectResult>(await sharedAdminController.UnreadCount()).Value);
         Assert.Equal(2, adminUnread.GetProperty("unreadCount").GetInt32());
     }
+
+    [Fact]
+    public async Task TestEmailEndpoint_ReportsAccurateDeliveryStatus_OnFailureAndSuccess()
+    {
+        await using var db = CreateDb(nameof(TestEmailEndpoint_ReportsAccurateDeliveryStatus_OnFailureAndSuccess));
+        var (admin1, _, _, _) = await SeedTwoBranchAsync(db);
+        admin1.BranchId = 10;
+        await db.SaveChangesAsync();
+
+        var fakeEmail = new FakeEmailService { ShouldFail = true };
+        var svc = CreateService(db, fakeEmail);
+        var ctrl = new AdminNotificationsController(db, svc)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, admin1.Id.ToString()),
+                        new Claim(ClaimTypes.Role, "PharmacyAdmin"),
+                        new Claim("PharmacyId", "1"),
+                        new Claim("BranchId", "10")
+                    }, "TestAuth"))
+                }
+            }
+        };
+
+        // 1. SMTP rejects -> emailStatus = Failed + error returned
+        var failRes = ToJson(Assert.IsType<OkObjectResult>(await ctrl.TestEmail(CancellationToken.None)).Value);
+        Assert.Equal("Failed", failRes.GetProperty("emailStatus").GetString());
+        Assert.Contains("SMTP provider rejected message", failRes.GetProperty("error").GetString());
+
+        // 2. SMTP succeeds -> emailStatus = Sent
+        fakeEmail.ShouldFail = false;
+        var okRes = ToJson(Assert.IsType<OkObjectResult>(await ctrl.TestEmail(CancellationToken.None)).Value);
+        Assert.Equal("Sent", okRes.GetProperty("emailStatus").GetString());
+        Assert.True(okRes.GetProperty("error").ValueKind == JsonValueKind.Null);
+
+        // 3. EmailStatus endpoint returns both outbox records
+        var statusRes = ToJson(Assert.IsType<OkObjectResult>(await ctrl.EmailStatus(20, CancellationToken.None)).Value);
+        Assert.Equal(2, statusRes.GetProperty("items").GetArrayLength());
+    }
 }

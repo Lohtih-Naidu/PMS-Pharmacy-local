@@ -1,8 +1,9 @@
 using AuthDemo.Data;
+using AuthDemo.Helpers;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using AuthDemo.Helpers;
 
 namespace AuthDemo.Controllers;
 
@@ -13,11 +14,16 @@ public sealed class PharmacyAdminDashboardController : PharmacyApiControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PharmacyPermissionChecker _permissionChecker;
+    private readonly MedicineExpiryService _expiryService;
 
-    public PharmacyAdminDashboardController(AppDbContext db, PharmacyPermissionChecker permissionChecker)
+    public PharmacyAdminDashboardController(
+        AppDbContext db,
+        PharmacyPermissionChecker permissionChecker,
+        MedicineExpiryService? expiryService = null)
     {
         _db = db;
         _permissionChecker = permissionChecker;
+        _expiryService = expiryService ?? new MedicineExpiryService();
     }
 
     [HttpGet]
@@ -137,24 +143,50 @@ public sealed class PharmacyAdminDashboardController : PharmacyApiControllerBase
             .Take(10)
             .ToListAsync(cancellationToken);
 
-        var expiryAlerts = await _db.MedicineBatches
+        var configuredWarningDays = await _db.AdminNotificationSettings
+            .AsNoTracking()
+            .Where(s => s.AdminId == UserId)
+            .Select(s => (int?)s.ExpiryWarningDays)
+            .FirstOrDefaultAsync(cancellationToken);
+        var warningDays = Math.Clamp(configuredWarningDays ?? 30, 1, 365);
+        var expiryToday = _expiryService.GetTodayInTimeZone();
+        var expiryHorizon = expiryToday.AddDays(warningDays).ToDateTime(TimeOnly.MaxValue);
+
+        var rawExpiryBatches = await _db.MedicineBatches
             .AsNoTracking()
             .Where(x => x.Inventory.PharmacyId == pharmacyId &&
+                        _db.Branches.Any(br => br.Id == x.Inventory.BranchId && br.PharmacyId == pharmacyId && br.IsActive) &&
                         x.RemainingQuantity > 0 &&
-                        x.ExpiryDate <= today.AddDays(30))
+                        x.ExpiryDate <= expiryHorizon)
             .OrderBy(x => x.ExpiryDate)
-            .Take(10)
+            .ThenBy(x => x.Id)
             .Select(x => new
             {
                 x.Inventory.MedicineId,
                 Medicine = x.Inventory.Medicine.Name,
                 x.BatchNumber,
                 Quantity = x.RemainingQuantity,
-                x.ExpiryDate,
-                DaysLeft = EF.Functions.DateDiffDay(today, x.ExpiryDate),
-                Status = x.ExpiryDate <= today ? "Expired" : "NearExpiry"
+                x.ExpiryDate
             })
             .ToListAsync(cancellationToken);
+
+        var expiryAlerts = rawExpiryBatches
+            .Take(10)
+            .Select(x =>
+            {
+                var exp = DateOnly.FromDateTime(x.ExpiryDate.Date);
+                return new
+                {
+                    x.MedicineId,
+                    x.Medicine,
+                    x.BatchNumber,
+                    x.Quantity,
+                    x.ExpiryDate,
+                    DaysLeft = exp.DayNumber - expiryToday.DayNumber,
+                    Status = _expiryService.GetExpiryStatus(exp, expiryToday, warningDays)
+                };
+            })
+            .ToList();
 
         // Resolve branch IDs from the pharmacy-specific identity table, not global DB IDs.
         var branchSales = await _db.PharmacyBills.AsNoTracking()
@@ -211,9 +243,7 @@ public sealed class PharmacyAdminDashboardController : PharmacyApiControllerBase
                     x.PharmacyId == pharmacyId && x.Status == "Pending", cancellationToken),
                 Prescriptions = await _db.Prescriptions.CountAsync(x =>
                     x.PharmacyId == pharmacyId, cancellationToken),
-                ExpiryAlerts = await _db.MedicineBatches.CountAsync(x =>
-                    x.Inventory.PharmacyId == pharmacyId &&
-                    x.RemainingQuantity > 0 && x.ExpiryDate <= today.AddDays(30), cancellationToken)
+                ExpiryAlerts = rawExpiryBatches.Count
             },
             SalesOverview = salesOverview,
             TopMedicines = topMedicines,

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using AuthDemo.Constants;
 using AuthDemo.Data;
 using AuthDemo.DTOs;
@@ -8,6 +9,7 @@ using AuthDemo.Services.Interfaces;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace AuthDemo.Controllers;
@@ -347,43 +349,16 @@ public class PharmacistAdminController : PharmacyApiControllerBase
         // WELCOME EMAIL
         // =================================================
 
-        var loginUrl =
-            _configuration[
-                "PharmacyFrontend:LoginUrl"];
+        var pharmacyName = await _db.Pharmacies.AsNoTracking()
+            .Where(p => p.Id == adminPharmacyId.Value)
+            .Select(p => p.Name)
+            .FirstOrDefaultAsync();
 
-        var emailSent =
-            false;
-
-        string? emailWarning =
-            null;
-
-        if (string.IsNullOrWhiteSpace(
-                loginUrl))
-        {
-            emailWarning =
-                "Pharmacist was created, but the pharmacy login URL is not configured.";
-        }
-        else
-        {
-            try
-            {
-                await _emailService
-                    .SendPharmacistWelcomeEmailAsync(
-                        pharmacist.Email!,
-                        pharmacist.Name ??
-                        "Pharmacist",
-                        temporaryPassword,
-                        loginUrl);
-
-                emailSent =
-                    true;
-            }
-            catch
-            {
-                emailWarning =
-                    "Pharmacist was created, but the welcome email could not be sent.";
-            }
-        }
+        var emailResult = await SendAndLogPharmacistWelcomeEmailAsync(
+            pharmacist,
+            temporaryPassword,
+            pharmacyName,
+            selectedBranch.Name);
 
         // =================================================
         // RESPONSE
@@ -401,13 +376,18 @@ public class PharmacistAdminController : PharmacyApiControllerBase
                 Success =
                     true,
 
+                Created = true,
+
                 Message =
-                    emailSent
+                    emailResult.Sent
                         ? "Pharmacist created successfully. Login credentials were sent to the registered email address."
-                        : emailWarning,
+                        : emailResult.Warning,
 
                 EmailSent =
-                    emailSent,
+                    emailResult.Sent,
+
+                DeliveryErrorCode =
+                    emailResult.ErrorCode,
 
                 Pharmacist = new
                 {
@@ -861,13 +841,11 @@ public class PharmacistAdminController : PharmacyApiControllerBase
     // =====================================================
 
     [HttpDelete("{id:int}")]
+    [HttpDelete("/pharmacy-admin/pharmacists/{id:int}")]
     public async Task<IActionResult> Delete(
-        int id)
+        int id,
+        [FromQuery] string? reason = null)
     {
-        var internalPharmacistId = await ResolvePharmacistUserIdAsync(id);
-        if (!internalPharmacistId.HasValue)
-            return NotFound(new { Success = false, Message = "Pharmacist was not found in your pharmacy." });
-
         var permissionError =
             await CheckPermission(
                 "Users",
@@ -876,52 +854,130 @@ public class PharmacistAdminController : PharmacyApiControllerBase
         if (permissionError != null)
             return permissionError;
 
-        var adminPharmacyId =
-            PharmacyId;
+        if (id <= 0)
+            return BadRequest(new { Success = false, Message = "A valid pharmacist ID is required." });
 
-        var pharmacist =
-            await _db.Users
-                .FirstOrDefaultAsync(x =>
-                    x.Id == internalPharmacistId.Value &&
-                    x.Role == "Pharmacist" &&
-                    x.PharmacyId == adminPharmacyId);
+        var internalPharmacistId = await ResolvePharmacistUserIdAsync(id);
+        if (!internalPharmacistId.HasValue)
+            return NotFound(new { Success = false, Message = "Pharmacist was not found in your pharmacy." });
+
+        var adminPharmacyId = PharmacyId;
+
+        var pharmacist = await _db.Users.FirstOrDefaultAsync(x =>
+            x.Id == internalPharmacistId.Value &&
+            x.Role == "Pharmacist" &&
+            x.PharmacyId == adminPharmacyId);
 
         if (pharmacist == null)
-        {
-            return NotFound(new
-            {
-                Success =
-                    false,
+            return NotFound(new { Success = false, Message = "Pharmacist was not found." });
 
-                Message =
-                    "Pharmacist was not found."
+        var targetUserId = pharmacist.Id;
+        var targetBranchId = pharmacist.BranchId;
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        try
+        {
+            var identities = await _db.PharmacyPharmacistIdentities
+                .Where(x => x.ExistingUserId == targetUserId)
+                .ToListAsync();
+            if (identities.Count > 0) _db.PharmacyPharmacistIdentities.RemoveRange(identities);
+
+            var permissions = await _db.UserPermissions
+                .Where(x => x.UserId == targetUserId)
+                .ToListAsync();
+            if (permissions.Count > 0) _db.UserPermissions.RemoveRange(permissions);
+
+            var notifPrefs = await _db.PharmacistNotificationPreferences
+                .Where(x => x.UserId == targetUserId)
+                .ToListAsync();
+            if (notifPrefs.Count > 0) _db.PharmacistNotificationPreferences.RemoveRange(notifPrefs);
+
+            var workspacePrefs = await _db.PharmacistWorkspacePreferences
+                .Where(x => x.UserId == targetUserId)
+                .ToListAsync();
+            if (workspacePrefs.Count > 0) _db.PharmacistWorkspacePreferences.RemoveRange(workspacePrefs);
+
+            var notifStates = await _db.PharmacyNotificationUserStates
+                .Where(x => x.UserId == targetUserId)
+                .ToListAsync();
+            if (notifStates.Count > 0) _db.PharmacyNotificationUserStates.RemoveRange(notifStates);
+
+            var userNotifs = await _db.PharmacyNotifications
+                .Where(x => x.UserId == targetUserId)
+                .ToListAsync();
+            if (userNotifs.Count > 0) _db.PharmacyNotifications.RemoveRange(userNotifs);
+
+            var outboxes = await _db.NotificationEmailOutboxes
+                .Where(x => x.RecipientUserId == targetUserId)
+                .ToListAsync();
+            if (outboxes.Count > 0) _db.NotificationEmailOutboxes.RemoveRange(outboxes);
+
+            try
+            {
+                var welcomeLogs = await _db.WelcomeEmailLogs
+                    .Where(x => x.PharmacistId == targetUserId)
+                    .ToListAsync();
+                if (welcomeLogs.Count > 0) _db.WelcomeEmailLogs.RemoveRange(welcomeLogs);
+            }
+            catch { /* ignore if welcome_email_logs is not yet migrated */ }
+
+            var captureDevices = await _db.PharmacyCaptureDevices
+                .Where(x => x.PharmacistUserId == targetUserId)
+                .ToListAsync();
+            if (captureDevices.Count > 0) _db.PharmacyCaptureDevices.RemoveRange(captureDevices);
+
+            var capturePairings = await _db.PharmacyCapturePairings
+                .Where(x => x.PharmacistUserId == targetUserId)
+                .ToListAsync();
+            if (capturePairings.Count > 0) _db.PharmacyCapturePairings.RemoveRange(capturePairings);
+
+            var captureSessions = await _db.PharmacyPrescriptionCaptureSessions
+                .Where(x => x.PharmacistUserId == targetUserId)
+                .ToListAsync();
+            if (captureSessions.Count > 0) _db.PharmacyPrescriptionCaptureSessions.RemoveRange(captureSessions);
+
+            // Anonymize any existing AuditLog rows for the deleted user without retaining PII.
+            var existingAudits = await _db.AuditLogs
+                .Where(a => a.UserId == targetUserId)
+                .ToListAsync();
+            foreach (var a in existingAudits)
+                a.UserName = "Deleted User";
+
+            _db.AuditLogs.Add(new AuditLog
+            {
+                UserId = UserId,
+                UserName = User.Identity?.Name ?? "PharmacyAdmin",
+                Role = "PharmacyAdmin",
+                BranchId = targetBranchId,
+                Action = "Delete Pharmacist",
+                SystemAction = $"DeletedUserId={targetUserId}; PharmacyId={adminPharmacyId}; BranchId={targetBranchId}; DeletedBy={UserId}; Reason={(string.IsNullOrWhiteSpace(reason) ? "AdminPermanentDelete" : reason.Trim())}",
+                Timestamp = DateTime.UtcNow
+            });
+
+            _db.Users.Remove(pharmacist);
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateException)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(new
+            {
+                Success = false,
+                Message = "Pharmacist cannot be permanently deleted because they have linked clinical or billing records. Deactivate the pharmacist instead."
             });
         }
-
-        if (!pharmacist.IsActive)
+        catch
         {
-            return Ok(new
-            {
-                Success =
-                    true,
-
-                Message =
-                    "Pharmacist is already inactive."
-            });
+            await transaction.RollbackAsync();
+            throw;
         }
-
-        pharmacist.IsActive =
-            false;
-
-        await _db.SaveChangesAsync();
 
         return Ok(new
         {
-            Success =
-                true,
-
-            Message =
-                "Pharmacist deactivated successfully."
+            Success = true,
+            Deleted = true,
+            Message = "Pharmacist deleted successfully."
         });
     }
 
@@ -1482,13 +1538,201 @@ public class PharmacistAdminController : PharmacyApiControllerBase
     }
 
     // =====================================================
+    // RESEND PHARMACIST WELCOME EMAIL
+    // POST: /api/pharmacy-admin/pharmacists/{id}/welcome-email
+    //
+    // Users -> Edit
+    // =====================================================
+
+    [EnableRateLimiting("PublicSubscriptionWrites")]
+    [HttpPost("{id:int}/welcome-email")]
+    [HttpPost("/pharmacy-admin/pharmacists/{id:int}/welcome-email")]
+    public async Task<IActionResult> ResendWelcomeEmail(int id)
+    {
+        var permissionError = await CheckPermission("Users", "Edit");
+        if (permissionError != null) return permissionError;
+
+        var internalPharmacistId = await ResolvePharmacistUserIdAsync(id);
+        if (!internalPharmacistId.HasValue)
+            return NotFound(new { Success = false, Message = "Pharmacist was not found in your pharmacy." });
+
+        var pharmacist = await _db.Users.FirstOrDefaultAsync(x =>
+            x.Id == internalPharmacistId.Value &&
+            x.Role == "Pharmacist" &&
+            x.PharmacyId == PharmacyId);
+
+        if (pharmacist == null)
+            return NotFound(new { Success = false, Message = "Pharmacist was not found." });
+
+        if (string.IsNullOrWhiteSpace(pharmacist.Email))
+            return BadRequest(new { Success = false, Message = "Pharmacist does not have a registered email address." });
+
+        // Enforce per-pharmacist 60-second resend cooldown when welcome_email_logs is available.
+        try
+        {
+            var recentSentAt = await _db.WelcomeEmailLogs.AsNoTracking()
+                .Where(x => x.PharmacistId == pharmacist.Id)
+                .OrderByDescending(x => x.CreatedAt)
+                .Select(x => (DateTime?)x.CreatedAt)
+                .FirstOrDefaultAsync();
+            if (recentSentAt.HasValue && (DateTime.UtcNow - recentSentAt.Value).TotalSeconds < 60)
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, new
+                {
+                    Success = false,
+                    Message = "Please wait 60 seconds before resending welcome credentials to this pharmacist."
+                });
+            }
+        }
+        catch { /* ignore if welcome_email_logs table is not yet migrated */ }
+
+        var newTemporaryPassword = GenerateTemporaryPassword();
+        pharmacist.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newTemporaryPassword);
+        pharmacist.MustChangePassword = true;
+        pharmacist.PasswordResetOtpHash = null;
+        pharmacist.PasswordResetOtpExpiresAt = null;
+        pharmacist.PasswordResetOtpLastSentAt = null;
+        pharmacist.PasswordResetOtpAttempts = 0;
+        pharmacist.PasswordResetTokenHash = null;
+        pharmacist.PasswordResetTokenExpiresAt = null;
+        await _db.SaveChangesAsync();
+
+        var pharmacyName = await _db.Pharmacies.AsNoTracking()
+            .Where(p => p.Id == PharmacyId)
+            .Select(p => p.Name)
+            .FirstOrDefaultAsync();
+        var branchName = pharmacist.BranchId.HasValue
+            ? await _db.Branches.AsNoTracking()
+                .Where(b => b.Id == pharmacist.BranchId.Value)
+                .Select(b => b.Name)
+                .FirstOrDefaultAsync()
+            : null;
+
+        var emailResult = await SendAndLogPharmacistWelcomeEmailAsync(
+            pharmacist,
+            newTemporaryPassword,
+            pharmacyName,
+            branchName);
+
+        return Ok(new
+        {
+            Success = true,
+            EmailSent = emailResult.Sent,
+            DeliveryErrorCode = emailResult.ErrorCode,
+            Message = emailResult.Sent
+                ? "New temporary credentials were sent to the pharmacist's registered email address."
+                : emailResult.Warning
+        });
+    }
+
+    private async Task<(bool Sent, string? ErrorCode, string? Warning)> SendAndLogPharmacistWelcomeEmailAsync(
+        User pharmacist,
+        string temporaryPassword,
+        string? pharmacyName,
+        string? branchName)
+    {
+        var loginUrl = _configuration["PharmacyFrontend:LoginUrl"] ?? _configuration["APP_LOGIN_URL"];
+        var subject = !string.IsNullOrWhiteSpace(pharmacyName)
+            ? $"{pharmacyName.Trim()} - Your Pharmacist Account"
+            : "Your Pharmacist Account";
+
+        if (string.IsNullOrWhiteSpace(loginUrl))
+        {
+            await TryWriteWelcomeEmailLogAsync(pharmacist.Id, pharmacist.Email ?? string.Empty, subject,
+                "Failed", null, 0, "Pharmacy login URL is not configured.");
+            return (false, "LOGIN_URL_NOT_CONFIGURED", "Pharmacist was created, but the pharmacy login URL is not configured.");
+        }
+
+        const int maxAttempts = 3;
+        string? lastError = null;
+        string? errorCode = null;
+        int retryCount = 0;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                var providerMessageId = await _emailService.SendPharmacistWelcomeEmailWithContextAsync(
+                    pharmacist.Email!,
+                    pharmacist.Name ?? "Pharmacist",
+                    temporaryPassword,
+                    loginUrl,
+                    pharmacyName,
+                    branchName);
+
+                await TryWriteWelcomeEmailLogAsync(pharmacist.Id, pharmacist.Email!, subject,
+                    "Sent", providerMessageId, retryCount, null);
+                return (true, null, null);
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+                errorCode = ClassifyEmailErrorCode(ex);
+                if (errorCode is "MAIL_DISABLED" or "SMTP_AUTH_FAILED")
+                    break;
+                if (attempt < maxAttempts)
+                {
+                    retryCount++;
+                    await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt));
+                }
+            }
+        }
+
+        await TryWriteWelcomeEmailLogAsync(pharmacist.Id, pharmacist.Email ?? string.Empty, subject,
+            "Failed", null, retryCount, lastError);
+        return (false, errorCode ?? "SMTP_DELIVERY_FAILED", "Pharmacist was created, but the welcome email could not be sent.");
+    }
+
+    private static string ClassifyEmailErrorCode(Exception ex)
+    {
+        var msg = ex.Message ?? string.Empty;
+        if (msg.Contains("MAIL_DISABLED", StringComparison.OrdinalIgnoreCase))
+            return "MAIL_DISABLED";
+        if (msg.Contains("5.7.", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("Authentication", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("WebLoginRequired", StringComparison.OrdinalIgnoreCase))
+            return "SMTP_AUTH_FAILED";
+        if (ex is TimeoutException || msg.Contains("timed out", StringComparison.OrdinalIgnoreCase))
+            return "SMTP_TIMEOUT";
+        return "SMTP_DELIVERY_FAILED";
+    }
+
+    private async Task TryWriteWelcomeEmailLogAsync(
+        int pharmacistId,
+        string recipientEmail,
+        string subject,
+        string status,
+        string? providerMessageId,
+        int retryCount,
+        string? errorMessage)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            _db.WelcomeEmailLogs.Add(new WelcomeEmailLog
+            {
+                PharmacistId = pharmacistId,
+                RecipientEmail = recipientEmail,
+                Subject = subject,
+                Status = status,
+                ProviderMessageId = providerMessageId,
+                RetryCount = retryCount,
+                ErrorMessage = errorMessage != null && errorMessage.Length > 500 ? errorMessage[..500] : errorMessage,
+                CreatedAt = now,
+                SentAt = status == "Sent" ? now : null
+            });
+            await _db.SaveChangesAsync();
+        }
+        catch { /* do not mask API outcome if welcome_email_logs table is not yet migrated */ }
+    }
+
+    // =====================================================
     // TEMPORARY PASSWORD
     // =====================================================
 
     private static string GenerateTemporaryPassword()
     {
-        return
-            $"Pharm@{Random.Shared.Next(100000, 999999)}!";
+        return $"Pharm@{RandomNumberGenerator.GetInt32(100000, 1000000)}!";
     }
 }
 

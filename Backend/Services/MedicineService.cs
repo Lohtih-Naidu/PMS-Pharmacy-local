@@ -223,16 +223,21 @@ public class MedicineService : IMedicineService
 
         var medicineByInventory = inventories.ToDictionary(i => i.Id, i => i.MedicineId);
 
-        var batchByMedicine = batches
+        var batchesByMedicine = batches
             .GroupBy(b => medicineByInventory[b.InventoryId])
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(g => g.Key, g => g.ToList());
 
         var results = new List<MedicineDto>(medicines.Count);
 
         foreach (var m in medicines)
         {
             inventoryByMedicine.TryGetValue(m.Id, out var inventory);
-            batchByMedicine.TryGetValue(m.Id, out var batch);
+            batchesByMedicine.TryGetValue(m.Id, out var medBatches);
+            var batch = medBatches?.FirstOrDefault();
+            var activeBatchSum = medBatches?.Sum(b => b.RemainingQuantity) ?? 0;
+            var resolvedStock = (inventory != null && inventory.AvailableStock > 0)
+                ? inventory.AvailableStock
+                : activeBatchSum;
 
             results.Add(new MedicineDto
             {
@@ -254,7 +259,7 @@ public class MedicineService : IMedicineService
                 ReorderStockLevel = inventory?.ReorderLevel ?? 0,
                 MaximumStock = inventory?.MaximumStock ?? 0,
                 StorageLocation = inventory?.StorageLocation ?? string.Empty,
-                Stock = inventory?.AvailableStock ?? 0,
+                Stock = resolvedStock,
 
                 SellingPrice = batch?.SellingPrice ?? 0m,
                 PurchasePrice = batch?.PurchasePrice ?? 0m,
