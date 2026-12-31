@@ -364,9 +364,7 @@ export default function PrescriptionWorkspace() {
   const [activeStrengthRow, setActiveStrengthRow] = useState(null)
   const [focusedStrengthIndex, setFocusedStrengthIndex] = useState(-1)
   const stockRequestRef = useRef({})
-  const stockWarningOpenRef = useRef(false)
   const [rowStockState, setRowStockState] = useState({})
-  const [stockWarningModal, setStockWarningModal] = useState(null)
   const catalogLoadedRef = useRef(false)
   const loadedRecordKeyRef = useRef(null)
   const availablePatientsRef = useRef([])
@@ -841,50 +839,65 @@ export default function PrescriptionWorkspace() {
     openCamera(facing)
   }
 
-  function findStockWarnings(medicines = []) {
-    const warnings = []
+  function findQuantityIssues(medicines = []) {
+    const issues = []
     for (const row of medicines) {
       const medName = String(row?.medicineName || '').trim()
       if (!medName) continue
+      const qtyRaw = String(row?.quantity ?? '').trim()
+      if (qtyRaw === '') continue
+      const qtyNum = Number(qtyRaw)
+      if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
+        issues.push({
+          key: row.key,
+          medicineName: medName,
+          message: 'Enter a whole number greater than 0.',
+        })
+        continue
+      }
+      if (qtyNum > 100000) {
+        issues.push({
+          key: row.key,
+          medicineName: medName,
+          message: 'Quantity must be between 1 and 100000.',
+        })
+        continue
+      }
       const state = rowStockState[row.key]
       if (state?.status === 'loading' || state?.status === 'error') continue
       const available = state?.status === 'loaded'
         ? state.value
         : resolveRowAvailableStock(row, availableMeds)
       if (available == null || !Number.isFinite(Number(available))) continue
-      const addRaw = String(row?.quantity ?? '').trim()
-      if (addRaw === '') continue
-      const addNum = Number(addRaw)
-      if (!Number.isInteger(addNum) || addNum <= 0) continue
-      if (addNum > Number(available)) {
-        warnings.push({
+      if (qtyNum > Number(available)) {
+        issues.push({
           key: row.key,
           medicineName: medName,
-          strength: String(row?.strength || '').trim(),
           availableStock: Number(available),
-          addStock: addNum,
-          updatedStock: Number(available) + addNum,
+          quantity: qtyNum,
+          message: `Insufficient stock. Only ${Number(available)} units are available.`,
         })
       }
     }
-    return warnings
+    return issues
   }
 
-  function closeStockWarning() {
-    stockWarningOpenRef.current = false
-    setStockWarningModal(null)
+  async function refreshAllRowStocks(medicines = []) {
+    const rows = Array.isArray(medicines) ? medicines : []
+    await Promise.allSettled(
+      rows
+        .filter((row) => String(row?.medicineName || '').trim() || row?.medicineId)
+        .map((row) =>
+          fetchRowAvailableStock(row.key, {
+            medicineId: row.medicineId,
+            name: row.medicineName,
+            strength: row.strength,
+          })
+        )
+    )
   }
 
-  useEffect(() => {
-    if (!stockWarningModal) return undefined
-    const handleEsc = (e) => {
-      if (e.key === 'Escape') closeStockWarning()
-    }
-    window.addEventListener('keydown', handleEsc)
-    return () => window.removeEventListener('keydown', handleEsc)
-  }, [stockWarningModal])
-
-  async function saveDraft({ skipStockWarning = false } = {}) {
+  async function saveDraft() {
     if (inFlight.current) return
     const current = latest.current
     try {
@@ -896,13 +909,14 @@ export default function PrescriptionWorkspace() {
       setError(validationErr.message || 'Please fix validation errors before saving.')
       return
     }
-    if (medicinesStep && !skipStockWarning) {
-      const warnings = findStockWarnings(current.medicines)
-      if (warnings.length > 0) {
-        if (!stockWarningOpenRef.current) {
-          stockWarningOpenRef.current = true
-          setStockWarningModal({ items: warnings, action: 'saveDraft' })
-        }
+    if (medicinesStep) {
+      const issues = findQuantityIssues(current.medicines)
+      if (issues.length > 0) {
+        const msg = issues.length === 1
+          ? issues[0].message
+          : `${issues[0].medicineName}: ${issues[0].message}`
+        setError(msg)
+        showToast(msg, 'error')
         return
       }
     }
@@ -942,7 +956,7 @@ export default function PrescriptionWorkspace() {
     }
   }
 
-  async function proceed(event, { skipStockWarning = false } = {}) {
+  async function proceed(event) {
     event?.preventDefault?.()
     if (inFlight.current) return
     let current = latest.current
@@ -960,13 +974,14 @@ export default function PrescriptionWorkspace() {
       showToast(msg, 'error')
       return
     }
-    if (medicinesStep && !current.prescriptionId && !skipStockWarning) {
-      const warnings = findStockWarnings(current.medicines)
-      if (warnings.length > 0) {
-        if (!stockWarningOpenRef.current) {
-          stockWarningOpenRef.current = true
-          setStockWarningModal({ items: warnings, action: 'proceed' })
-        }
+    if (medicinesStep && !current.prescriptionId) {
+      const issues = findQuantityIssues(current.medicines)
+      if (issues.length > 0) {
+        const msg = issues.length === 1
+          ? issues[0].message
+          : `${issues[0].medicineName}: ${issues[0].message}`
+        setError(msg)
+        showToast(msg, 'error')
         return
       }
     }
@@ -1015,6 +1030,12 @@ export default function PrescriptionWorkspace() {
         },
         dispense: (payload) => dispensePrescription(payload, { maxRetries: 0 }),
       })
+
+      // Refresh available stock from live backend inventory immediately after dispensing succeeds
+      window.dispatchEvent(new CustomEvent('pms:stock-updated'))
+      window.dispatchEvent(new CustomEvent('pms:dispensing-updated'))
+      await refreshAllRowStocks(current.medicines)
+      setNotice('Medicines dispensed successfully and available stock refreshed from inventory.')
       // 6. Only then call POST /api/pharmacy/generate-bill
       if (!current.billId) {
         const bill = savedRecord(await pharmacistPrescriptionApi.bill({ prescriptionId: rxId, discount: 0, medicineTaxes: current.medicines.map((row) => ({ medicineId: Number(row.medicineId), gstApplicable: Boolean(row.gstApplicable), gstRate: Number(row.gstRate || 0) })) }), 'bill')
@@ -1361,8 +1382,8 @@ export default function PrescriptionWorkspace() {
             {!locked && <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Change Patient</button>}
           </div>
         ))}
-        {medicinesStep && <section className="rx-card rx-medicines"><header><div><h2><FiFileText />Add Medicines Manually</h2><p>Select medicines, review available stock, and enter stock quantities to add.</p></div><button type="button" disabled={busy || locked} onClick={() => { change((current) => ({ ...current, medicines: [...current.medicines, newMedicine()] })); setMedicinePage(Math.floor(draft.medicines.length / 3)) }}><FiPlus />Add Medicine</button></header>
-          <fieldset disabled={busy || locked}><div className="rx-table-scroll"><table className="rx-stock-table"><thead><tr>{['Medicine Name', 'Strength', 'Available Stock', 'Add Stock', 'Unit Price', 'Amount', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => {
+        {medicinesStep && <section className="rx-card rx-medicines"><header><div><h2><FiFileText />Add Medicines Manually</h2><p>Select medicines, review available stock, and enter quantities to dispense.</p></div><button type="button" disabled={busy || locked} onClick={() => { change((current) => ({ ...current, medicines: [...current.medicines, newMedicine()] })); setMedicinePage(Math.floor(draft.medicines.length / 3)) }}><FiPlus />Add Medicine</button></header>
+          <fieldset disabled={busy || locked}><div className="rx-table-scroll"><table className="rx-stock-table"><thead><tr>{['Medicine Name', 'Strength', 'Available Stock', 'Quantity', 'Unit Price', 'Amount', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{draft.medicines.slice(visiblePage * 3, visiblePage * 3 + 3).map((row, localIndex) => {
             const index = visiblePage * 3 + localIndex
             const isThisRowActive = activeAutocompleteRow === row.key
             const rowMatches = isThisRowActive ? getMatchingMedicines(row.medicineName) : []
@@ -1375,14 +1396,22 @@ export default function PrescriptionWorkspace() {
             const availableStock = isStockLoaded
               ? stockState.value
               : (hasMedicineName && stockState.status === 'idle' ? resolveRowAvailableStock(row, availableMeds) : null)
-            const addStockRaw = String(row.quantity ?? '').trim()
-            const addStockNum = addStockRaw === '' ? NaN : Number(addStockRaw)
-            const isValidAddStock = Number.isInteger(addStockNum) && addStockNum > 0
-            const addStockError = addStockRaw !== '' && !isValidAddStock ? 'Enter a whole number greater than 0.' : ''
+            const qtyRaw = String(row.quantity ?? '').trim()
+            const qtyNum = qtyRaw === '' ? NaN : Number(qtyRaw)
+            const isValidQty = Number.isInteger(qtyNum) && qtyNum > 0
+            const exceedsMaxQty = isValidQty && qtyNum > 100000
+            const exceedsStock = !exceedsMaxQty && !isStockLoading && !isStockError && availableStock != null && isValidQty && qtyNum > Number(availableStock)
+            const qtyError = qtyRaw !== '' && !isValidQty
+              ? 'Enter a whole number greater than 0.'
+              : exceedsMaxQty
+                ? 'Quantity must be between 1 and 100000.'
+                : exceedsStock
+                  ? `Insufficient stock. Only ${Number(availableStock)} units are available.`
+                  : ''
             const unitPriceRaw = String(row.unitPrice ?? '').trim()
             const unitPriceNum = unitPriceRaw === '' ? NaN : Number(unitPriceRaw)
             const unitPriceError = unitPriceRaw !== '' && (!Number.isFinite(unitPriceNum) || unitPriceNum < 0) ? 'Unit price cannot be negative.' : ''
-            const updatedStockPreview = !isStockLoading && !isStockError && availableStock != null && isValidAddStock ? availableStock + addStockNum : null
+            const remainingStockPreview = !isStockLoading && !isStockError && availableStock != null && isValidQty && !exceedsMaxQty && !exceedsStock ? Number(availableStock) - qtyNum : null
 
             return <tr key={row.key}>
               <td className="rx-med-name-cell">
@@ -1687,13 +1716,15 @@ export default function PrescriptionWorkspace() {
               </td>
               <td className="rx-add-stock-cell">
                 <input
-                  aria-label={`Add stock ${index + 1}`}
+                  aria-label={`Quantity ${index + 1}`}
                   type="number"
                   required
                   min={1}
+                  max={100000}
                   step={1}
-                  placeholder="0"
+                  placeholder="Enter Quantity"
                   value={row.quantity}
+                  aria-invalid={Boolean(qtyError)}
                   onKeyDown={(e) => { if (e.key === '-' || e.key === 'e' || e.key === 'E') e.preventDefault() }}
                   onChange={(event) => {
                     const val = event.target.value
@@ -1707,11 +1738,11 @@ export default function PrescriptionWorkspace() {
                     }))
                   }}
                 />
-                {addStockError ? (
-                  <small className="rx-cell-error" role="alert">{addStockError}</small>
-                ) : updatedStockPreview != null ? (
-                  <small className="rx-stock-preview" aria-label={`Updated stock preview ${index + 1}`}>
-                    New stock: <strong>{updatedStockPreview}</strong>
+                {qtyError ? (
+                  <small className="rx-cell-error" role="alert">{qtyError}</small>
+                ) : remainingStockPreview != null ? (
+                  <small className="rx-stock-preview" aria-label={`Remaining stock preview ${index + 1}`}>
+                    Remaining stock: <strong>{remainingStockPreview}</strong>
                   </small>
                 ) : null}
               </td>
@@ -1796,63 +1827,10 @@ export default function PrescriptionWorkspace() {
               </td>
             </tr>
           })}</tbody></table></div></fieldset>
-          {medicinePagination()}<p className="rx-dose-note">Updated stock preview shows Available Stock + Add Stock. Amount is calculated automatically as Add Stock × Unit Price.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total stock added: {totals.quantity}</span><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total: {currency(totals.amount)}</strong></div>
+          {medicinePagination()}<p className="rx-dose-note">Remaining stock preview shows Available Stock − Quantity. Amount is calculated automatically as Quantity × Unit Price.</p><div className="rx-totals"><span>Medicines: {draft.medicines.length}</span><span>Total quantity: {totals.quantity}</span><span>Medicine Subtotal: {currency(totals.subtotal)}</span><span>Discount: {currency(totals.discount)}</span><span>Taxable Amount: {currency(totals.taxableAmount)}</span><span>GST (Consolidated): {currency(totals.gst)}</span><strong>Grand Total: {currency(totals.amount)}</strong></div>
         </section>}
-        <footer className="rx-footer"><p><FiCreditCard />{medicinesStep ? 'Next: payment method and billing' : 'Next: add medicines and stock quantities'}</p><div>{medicinesStep ? <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Back</button> : null}<button type="button" disabled={busy || photoLoading} onClick={() => saveDraft()}>Save Draft</button><button className="rx-primary" type="submit" disabled={busy || cameraActive || photoLoading}>{busy ? 'Please wait...' : medicinesStep ? 'Proceed to Payment' : 'Next: Add Medicines'}<FiArrowRight /></button></div></footer>
+        <footer className="rx-footer"><p><FiCreditCard />{medicinesStep ? 'Next: payment method and billing' : 'Next: add medicines and quantities'}</p><div>{medicinesStep ? <button type="button" disabled={busy} onClick={() => navigate(stepUrl('patient'))}>Back</button> : null}<button type="button" disabled={busy || photoLoading} onClick={() => saveDraft()}>Save Draft</button><button className="rx-primary" type="submit" disabled={busy || cameraActive || photoLoading}>{busy ? 'Please wait...' : medicinesStep ? 'Proceed to Payment' : 'Next: Add Medicines'}<FiArrowRight /></button></div></footer>
       </form>}
-      {stockWarningModal ? (
-        <div className="rx-ref-modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) closeStockWarning() }}>
-          <div className="rx-ref-modal rx-stock-warning-modal" role="alertdialog" aria-modal="true" aria-labelledby="rx-stock-warning-title" aria-describedby="rx-stock-warning-desc">
-            <div className="rx-stock-warning-header">
-              <span className="rx-stock-warning-icon" aria-hidden="true">⚠</span>
-              <div>
-                <h3 id="rx-stock-warning-title">Stock Quantity Warning</h3>
-                <p id="rx-stock-warning-desc">The quantity you are adding is greater than the currently available stock. Do you want to continue?</p>
-              </div>
-            </div>
-            <div className="rx-stock-warning-list">
-              {stockWarningModal.items.map((item) => (
-                <div className="rx-stock-warning-item" key={item.key}>
-                  <strong className="rx-stock-warning-med">
-                    {item.medicineName}{item.strength ? ` (${item.strength})` : ''}
-                  </strong>
-                  <dl className="rx-stock-warning-metrics">
-                    <div>
-                      <dt>Currently Available Stock</dt>
-                      <dd>{item.availableStock}</dd>
-                    </div>
-                    <div>
-                      <dt>Additional Stock Entered</dt>
-                      <dd>{item.addStock}</dd>
-                    </div>
-                    <div>
-                      <dt>Updated Stock Preview</dt>
-                      <dd className="is-updated">{item.updatedStock}</dd>
-                    </div>
-                  </dl>
-                </div>
-              ))}
-            </div>
-            <div className="rx-stock-warning-actions">
-              <button type="button" className="pms-btn pms-btn-secondary" onClick={closeStockWarning}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="pms-btn pms-btn-primary"
-                onClick={() => {
-                  const action = stockWarningModal.action
-                  closeStockWarning()
-                  if (action === 'saveDraft') saveDraft({ skipStockWarning: true })
-                  else proceed(null, { skipStockWarning: true })
-                }}
-              >
-                Continue
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   </PharmacistLayout>
 }
