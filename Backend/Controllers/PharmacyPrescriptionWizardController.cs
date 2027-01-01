@@ -156,17 +156,35 @@ public sealed class PharmacyPrescriptionWizardController : ControllerBase
         if (!await _access.CanAsync(a.User, "Prescriptions", "View")) return Forbid();
         var patient = await _db.Patients.AsNoTracking().FirstOrDefaultAsync(x => x.Id == rx.PatientId && x.PharmacyId == a.Pharmacy, cancellationToken);
         var doctor = await _db.Doctors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == rx.DoctorId && x.PharmacyId == a.Pharmacy, cancellationToken);
+        var pharmacyName = await _db.Pharmacies.AsNoTracking().Where(p => p.Id == a.Pharmacy).Select(p => p.Name).FirstOrDefaultAsync(cancellationToken);
+        var branchName = await _db.Branches.AsNoTracking().Where(b => b.Id == rx.BranchId && b.PharmacyId == a.Pharmacy).Select(b => b.Name).FirstOrDefaultAsync(cancellationToken);
+        var billId = await _db.PharmacyBills.AsNoTracking()
+            .Where(b => b.PharmacyId == a.Pharmacy && b.BranchId == rx.BranchId && b.PrescriptionId == prescriptionId)
+            .OrderByDescending(b => b.Id)
+            .Select(b => (int?)b.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        var hasPhoto = await _db.PharmacyUploadedEvidences.AsNoTracking()
+            .AnyAsync(e => e.PharmacyId == a.Pharmacy && e.BranchId == rx.BranchId && e.PrescriptionId == prescriptionId && e.EvidenceType == "PrescriptionPhoto", cancellationToken);
+        var photoUrl = hasPhoto ? $"/api/pharmacy/prescriptions/{rx.Id}/photo" : null;
         var itemIds = rx.Medicines.Select(x => x.Id).ToArray();
         var details = await _db.PharmacyPrescriptionDoseDetails.AsNoTracking().Where(x => itemIds.Contains(x.PrescriptionItemId)).ToListAsync(cancellationToken);
-        return Ok(new { data = new { prescriptionId = rx.Id, patientId = patient?.PharmacyPatientId, patientName = patient?.Name,
+        var medIds = rx.Medicines.Select(x => x.MedicineId).Distinct().ToArray();
+        var strengths = await _db.Medicines.AsNoTracking().Where(m => medIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.Strength, cancellationToken);
+        return Ok(new { data = new { prescriptionId = rx.Id, pharmacyId = a.Pharmacy, pharmacyName, branchId = rx.BranchId, branchName,
+            billId, photoUrl,
+            patientId = patient?.PharmacyPatientId, patientName = patient?.Name,
             phoneNumber = patient?.Phone, age = patient?.Age, gender = patient?.Gender, doctorName = doctor?.Name,
             rx.PrescriptionDate, rx.Notes, rx.Status,
             medicines = rx.Medicines.Select(x => {
                 var d = details.FirstOrDefault(v => v.PrescriptionItemId == x.Id);
-                return new { prescriptionItemId = x.Id, x.MedicineId, x.MedicineName, x.Quantity,
+                var unitPrice = d?.UnitPriceAtPrescription;
+                var totalAmount = d == null ? (decimal?)null : x.Quantity * d.UnitPriceAtPrescription;
+                return new { prescriptionItemId = x.Id, x.MedicineId, x.MedicineName,
+                    strength = strengths.TryGetValue(x.MedicineId, out var st) ? st : null,
+                    dosage = x.Dosage, x.Quantity,
                     morning = d?.MorningUnits ?? (x.Morning ? 1 : 0), afternoon = d?.AfternoonUnits ?? (x.Afternoon ? 1 : 0),
                     evening = d?.EveningUnits ?? (x.Night ? 1 : 0), durationDays = d?.DurationDays ?? x.Days,
-                    unitPrice = d?.UnitPriceAtPrescription, amount = d == null ? (decimal?)null : x.Quantity * d.UnitPriceAtPrescription,
+                    unitPrice, amount = totalAmount, totalAmount,
                     x.Instructions }; }).ToList() } });
     }
 

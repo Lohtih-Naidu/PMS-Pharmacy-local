@@ -3126,7 +3126,12 @@ export const createStockTransfer = async (payload) => {
   const reqBy = String(payload?.requestedBy || '').trim()
   const appBy = String(payload?.approvedBy || '').trim()
 
+  const rawFromId = Number(payload?.fromBranchId ?? payload?.FromBranchId)
+  const rawToId = Number(payload?.toBranchId ?? payload?.ToBranchId)
+
   const cleanPayload = {
+    ...(Number.isInteger(rawFromId) && rawFromId > 0 ? { fromBranchId: rawFromId } : {}),
+    ...(Number.isInteger(rawToId) && rawToId > 0 ? { toBranchId: rawToId } : {}),
     fromLocation: fromLoc,
     toLocation: toLoc,
     medicineName: cleanMedName,

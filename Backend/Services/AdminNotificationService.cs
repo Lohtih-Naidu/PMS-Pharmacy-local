@@ -501,6 +501,8 @@ public sealed class AdminNotificationService(
 
         var metadata = JsonSerializer.Serialize(new { transferNumber = refCode, status = normalized, pharmacyName, branchName });
 
+        var now = DateTime.UtcNow;
+
         await DispatchToAdminsAsync(
             admins, adminSettings, st.PharmacyId, pharmacyName, st.FromBranchId, branchName,
             type: "StockTransfer",
@@ -512,8 +514,89 @@ public sealed class AdminNotificationService(
             message: msg,
             emailSubject: $"Stock Transfer {refCode} - {normalized}",
             metadataJson: metadata,
-            now: DateTime.UtcNow,
+            now: now,
             ct: ct);
+
+        if (normalized.Equals("Requested", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("Dispatched", StringComparison.OrdinalIgnoreCase))
+        {
+            var destBranchName = await db.Branches.AsNoTracking()
+                .Where(b => b.Id == st.ToBranchId && b.PharmacyId == st.PharmacyId)
+                .Select(b => b.Name)
+                .FirstOrDefaultAsync(ct) ?? $"Branch #{st.ToBranchId}";
+
+            var medName = await db.Medicines.AsNoTracking()
+                .Where(m => m.Id == st.MedicineId)
+                .Select(m => m.Name)
+                .FirstOrDefaultAsync(ct) ?? $"Medicine #{st.MedicineId}";
+
+            var batchNumber = st.MedicineBatchId.HasValue
+                ? await db.MedicineBatches.AsNoTracking()
+                    .Where(b => b.Id == st.MedicineBatchId.Value)
+                    .Select(b => b.BatchNumber)
+                    .FirstOrDefaultAsync(ct) ?? string.Empty
+                : string.Empty;
+
+            var destPharmacists = await db.Users.AsNoTracking()
+                .Where(u => u.Role == "Pharmacist" &&
+                            u.IsActive &&
+                            u.AccountStatus == "Active" &&
+                            u.PharmacyId == st.PharmacyId &&
+                            u.BranchId == st.ToBranchId)
+                .Select(u => u.Id)
+                .ToListAsync(ct);
+
+            var destDedupe = $"st:dest:{normalized.ToLowerInvariant()}:{st.Id}";
+            var destMetadata = JsonSerializer.Serialize(new
+            {
+                transferId = st.Id,
+                transferNumber = refCode,
+                status = normalized,
+                pharmacyName,
+                sourceBranchName = branchName,
+                destinationBranchName = destBranchName,
+                medicineName = medName,
+                batchNumber,
+                quantity = st.Quantity
+            });
+            var destTitle = normalized.Equals("Dispatched", StringComparison.OrdinalIgnoreCase)
+                ? $"Incoming Stock Transfer Dispatched ({refCode})"
+                : $"Incoming Stock Transfer Created ({refCode})";
+            var destMessage =
+                $"{refCode}: {st.Quantity} x {medName}" +
+                (string.IsNullOrWhiteSpace(batchNumber) ? "" : $" (Batch {batchNumber})") +
+                $" from {branchName} to {destBranchName} [{normalized}].";
+
+            foreach (var pharmUserId in destPharmacists)
+            {
+                var exists = await db.PharmacyNotifications.AsNoTracking()
+                    .AnyAsync(n => n.DeduplicationKey == destDedupe && n.UserId == pharmUserId, ct);
+                if (exists) continue;
+
+                db.PharmacyNotifications.Add(new PharmacyNotification
+                {
+                    Title = destTitle,
+                    Message = destMessage,
+                    RecipientType = "User",
+                    RecipientRole = "Pharmacist",
+                    PharmacyId = st.PharmacyId,
+                    BranchId = st.ToBranchId,
+                    UserId = pharmUserId,
+                    CreatedByUserId = 0,
+                    SenderLabel = "System",
+                    Category = "stock-transfers",
+                    NotificationType = "StockTransfer",
+                    Severity = normalized.Equals("Dispatched", StringComparison.OrdinalIgnoreCase) ? "High" : "Normal",
+                    ReferenceType = "StockTransfer",
+                    ReferenceId = st.Id,
+                    DeduplicationKey = destDedupe,
+                    MetadataJson = destMetadata,
+                    IsRead = false,
+                    IsSent = true,
+                    CreatedAt = now
+                });
+            }
+        }
 
         await db.SaveChangesAsync(ct);
     }

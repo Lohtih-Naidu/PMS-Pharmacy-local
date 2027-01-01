@@ -1076,10 +1076,50 @@ export default function StockTransfers() {
         return s
       }
 
-      fromLocClean = resolveBranchName(fromLocClean)
-      toLocClean = resolveBranchName(toLocClean)
+      const resolveBranchRecord = (locInput) => {
+        let s = String(locInput || '').trim()
+        if (!s || !Array.isArray(branches) || branches.length === 0) return null
+        if (s.includes('•')) s = s.split('•')[0].trim()
+        const lower = s.toLowerCase()
+        const cleanSub = lower.replace(/\s*-\s*(main|sub)\s*branch/i, '').trim()
+
+        const exact = branches.find(b => {
+          const bName = String(b.name || b.branchName || b.BranchName || '').trim().toLowerCase()
+          return bName && bName === lower
+        })
+        if (exact) return exact
+
+        if (lower === 'main' || lower === 'main branch') {
+          const mainBranch = branches.find(b => Boolean(b.isMainBranch ?? b.IsMainBranch))
+          if (mainBranch) return mainBranch
+        }
+
+        return branches.find(b => {
+          const bName = String(b.name || b.branchName || b.BranchName || '').trim().toLowerCase()
+          if (!bName) return false
+          return cleanSub === bName ||
+            lower.includes(bName) ||
+            bName.includes(cleanSub) ||
+            lower.endsWith(`- ${bName}`) ||
+            lower.startsWith(`${bName} -`)
+        }) || null
+      }
+
+      const fromBranchObj = resolveBranchRecord(fromLocClean)
+      const toBranchObj = resolveBranchRecord(toLocClean)
+      const fromBranchId = Number(fromBranchObj?.id ?? fromBranchObj?.branchId ?? fromBranchObj?.Id) || undefined
+      const toBranchId = Number(toBranchObj?.id ?? toBranchObj?.branchId ?? toBranchObj?.Id) || undefined
+
+      fromLocClean = fromBranchObj
+        ? String(fromBranchObj.name || fromBranchObj.branchName || fromBranchObj.BranchName || '').trim()
+        : resolveBranchName(fromLocClean)
+      toLocClean = toBranchObj
+        ? String(toBranchObj.name || toBranchObj.branchName || toBranchObj.BranchName || '').trim()
+        : resolveBranchName(toLocClean)
 
       const body = {
+        ...(fromBranchId ? { fromBranchId } : {}),
+        ...(toBranchId ? { toBranchId } : {}),
         fromLocation: fromLocClean,
         toLocation: toLocClean,
         medicineName: createForm.medicineName.trim(),

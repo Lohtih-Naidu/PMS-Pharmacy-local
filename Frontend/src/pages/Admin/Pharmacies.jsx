@@ -551,10 +551,19 @@ export default function AdminPharmacies() {
         if (id) removeDeletedPharmacyId(id, payload.name)
         let updatedSuccess = false
         const isActive = String(form.status || 'Active').toLowerCase() === 'active'
-        try {
-          await updateSuperAdminPharmacy(id, { ...payload, isActive })
-          updatedSuccess = true
-        } catch {
+        const isSuperAdmin = Boolean(sessionStorage.getItem('superAdminToken') || localStorage.getItem('superAdminToken')) &&
+          !Boolean(sessionStorage.getItem('pharmacyAdminToken') || localStorage.getItem('pharmacyAdminToken'))
+
+        if (isSuperAdmin) {
+          try {
+            await updateSuperAdminPharmacy(id, { ...payload, isActive })
+            updatedSuccess = true
+          } catch (superErr) {
+            console.error('Update super admin pharmacy failed:', superErr)
+          }
+        }
+
+        if (!updatedSuccess) {
           try {
             await updatePharmacySettings({
               pharmacyName: payload.name,
@@ -570,7 +579,7 @@ export default function AdminPharmacies() {
             })
             updatedSuccess = true
           } catch (settingsErr) {
-            console.error('Update pharmacy failed on both endpoints:', settingsErr)
+            console.error('Update pharmacy settings failed:', settingsErr)
           }
         }
 
